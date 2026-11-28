@@ -177,14 +177,43 @@ void LR_MsgHandler_RISH::process_message(uint8_t *msgbytes)
     MSG_CREATE(RISH, msgbytes);
     AP::dal().handle_message(msg);
 }
+/*
+  A board built with auxiliary IMUs (INS_AUX_INSTANCES, 2 on
+  CubeOrangePlus) logs RISI and RISJ for more IMU instances than a SITL
+  build of Replay has room for; the vehicle writes all of them when
+  logging starts.  The DAL stores them by instance number, so instance 3
+  overwrote the RISJ gyro bias limit and initial uncertainty of IMUs 0
+  to 2 with zeros, and the replayed EKF then held every gyro bias at
+  zero.  Skip instances this build does not have.
+ */
+static bool ins_instance_ok(const char *name, uint8_t instance)
+{
+    if (instance < INS_MAX_INSTANCES) {
+        return true;
+    }
+    static bool warned;
+    if (!warned) {
+        warned = true;
+        ::printf("Warning: skipping %s for IMU %u and up: Replay is built for %u IMUs (configure with --define INS_AUX_INSTANCES=N to replay more)\n",
+                 name, unsigned(instance), unsigned(INS_MAX_INSTANCES));
+    }
+    return false;
+}
+
 void LR_MsgHandler_RISI::process_message(uint8_t *msgbytes)
 {
     MSG_CREATE(RISI, msgbytes);
+    if (!ins_instance_ok("RISI", msg.instance)) {
+        return;
+    }
     AP::dal().handle_message(msg);
 }
 void LR_MsgHandler_RISJ::process_message(uint8_t *msgbytes)
 {
     MSG_CREATE(RISJ, msgbytes);
+    if (!ins_instance_ok("RISJ", msg.instance)) {
+        return;
+    }
     AP::dal().handle_message(msg);
 }
 
