@@ -432,6 +432,7 @@ void NavEKF3_core::InitialiseVariables()
 #if EK3_FEATURE_EXTERNAL_POSITION_FUSION
     // used for fusion of data received via the setLatLng interface
     setLatLngPosOffsetNE.zero();
+    setLatLngPosNE.zero();
     setLatLngDataToFuse = false;
     lastSetlatLngPassTime_ms = 0;
     lastResetlatLngTime_ms = 0;
