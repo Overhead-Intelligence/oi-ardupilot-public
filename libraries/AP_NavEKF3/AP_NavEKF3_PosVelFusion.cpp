@@ -280,6 +280,11 @@ void NavEKF3_core::FuseSetLatLng(const Vector2F &newPosNE, ftype delaySec)
     const bool gpsVelTimeout = (imuSampleTime_ms - lastVelPassTime_ms) > timeoutThreshold;
     const bool gpsPosTimeout = (imuSampleTime_ms - lastGpsPosPassTime_ms) > timeoutThreshold;
     useSetLatLngAsMeasurement = gpsVelTimeout || gpsPosTimeout || (imuSampleTime_ms - lastTimeGpsReceived_ms) > 1000;
+    // GPS position is only fused when GPS is the selected position source, so otherwise there is
+    // no GPS position to learn an offset from, whatever the GPS timers say
+    if (frontend->sources.getPosXYSource(core_index) != AP_NavEKF_Source::SourceXY::GPS) {
+        useSetLatLngAsMeasurement = true;
+    }
     if (frontend->option_is_enabled(NavEKF3::Option::JammingExpected)) {
         useSetLatLngAsMeasurement = useSetLatLngAsMeasurement || !gpsGoodToAlign;
     }
