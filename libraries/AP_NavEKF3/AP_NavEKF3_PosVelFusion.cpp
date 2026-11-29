@@ -208,7 +208,9 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
     const bool fusionEnabled = false;
 #endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
     if (((imuSampleTime_ms - lastGpsPosPassTime_ms) < frontend->deadReckonDeclare_ms && !fusionEnabled) ||
-        (PV_AidingMode == AID_NONE)
+        // when fused, data received while not aiding can start absolute aiding,
+        // see readyToUseSetLatLng()
+        (PV_AidingMode == AID_NONE && !fusionEnabled)
         || !validOrigin) {
         return false;
     }
@@ -240,8 +242,7 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
 
 #if EK3_FEATURE_EXTERNAL_POSITION_FUSION
     if (frontend->option_is_enabled(NavEKF3::Option::SetLatLngFusion)) {
-        FuseSetLatLng(newPosNE, delaySec);
-        return true;
+        return FuseSetLatLng(newPosNE, delaySec);
     }
 #endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
 
@@ -262,7 +263,7 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
 #if EK3_FEATURE_EXTERNAL_POSITION_FUSION
 // use a position received via the setLatLng interface as an alternative
 // position source to GPS, or learn its offset from the position estimate
-void NavEKF3_core::FuseSetLatLng(const Vector2F &newPosNE, ftype delaySec)
+bool NavEKF3_core::FuseSetLatLng(const Vector2F &newPosNE, ftype delaySec)
 {
     // without air data aiding, the position time offset creates a circular data dependency
     // that can destabilise the state estimates if the observation noise variance set is too
@@ -272,6 +273,11 @@ void NavEKF3_core::FuseSetLatLng(const Vector2F &newPosNE, ftype delaySec)
     const ftype posPredictError = 0.5f * manoeuvre_accel * sq(delaySec);
     setLatLngPosAcc = sqrtf(sq(setLatLngPosAcc) + sq(posPredictError));
     setLatLngPosNE = newPosNE + setLatLngPosOffsetNE;
+
+    if (PV_AidingMode == AID_NONE) {
+        // setAidingMode() will start absolute aiding from this position if the filter is ready
+        return readyToUseSetLatLng();
+    }
 
     // treat as an alternative position source
     // if GPS is passing alignment quality checks and is being fused, then update an offset to allow for drift
@@ -315,6 +321,8 @@ void NavEKF3_core::FuseSetLatLng(const Vector2F &newPosNE, ftype delaySec)
             setLatLngPosOffsetNE.zero();
         }
     }
+
+    return true;
 }
 #endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
 

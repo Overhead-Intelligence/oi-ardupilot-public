@@ -868,7 +868,8 @@ private:
 #if EK3_FEATURE_EXTERNAL_POSITION_FUSION
     // use a position received via the setLatLng interface as an
     // alternative position source to GPS
-    void FuseSetLatLng(const Vector2F &newPosNE, ftype delaySec);
+    // returns false if an estimate received while not aiding could not start aiding
+    bool FuseSetLatLng(const Vector2F &newPosNE, ftype delaySec);
 #endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
 
     // reset the stateStruct's D position
@@ -905,6 +906,9 @@ private:
 
     // return true if the filter to be ready to use external nav data
     bool readyToUseExtNav(void) const;
+
+    // return true if the filter is ready to start absolute aiding from position data received via the setLatLng interface
+    bool readyToUseSetLatLng(void) const;
 
     // return true if we should use the range finder sensor
     bool useRngFinder(void) const;
