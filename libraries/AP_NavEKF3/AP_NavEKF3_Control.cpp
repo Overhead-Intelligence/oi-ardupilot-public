@@ -314,7 +314,7 @@ void NavEKF3_core::setAidingMode()
             // and IMU gyro bias estimates have stabilised
             // If GPS usage has been prohiited then we use flow aiding provided optical flow data is present
             // GPS aiding is the preferred option unless excluded by the user
-            if (readyToUseGPS() || readyToUseRangeBeacon() || readyToUseExtNav()) {
+            if (readyToUseGPS() || readyToUseRangeBeacon() || readyToUseExtNav() || readyToUseSetLatLng()) {
                 PV_AidingMode = AID_ABSOLUTE;
             } else if (
 #if EK3_FEATURE_OPTFLOW_FUSION
@@ -514,6 +514,14 @@ void NavEKF3_core::setAidingMode()
                     ResetHeight();
                 }
 #endif // EK3_FEATURE_EXTERNAL_NAV
+#if EK3_FEATURE_EXTERNAL_POSITION_FUSION
+            } else if (readyToUseSetLatLng()) {
+                // we are commencing aiding using position data received via the setLatLng interface
+                // it has no velocity, so the velocity is zeroed with a large variance
+                posResetSource = resetDataSource::SETLATLNG;
+                velResetSource = resetDataSource::SETLATLNG;
+                GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF3 IMU%u is using external position",(unsigned)imu_index);
+#endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
             }
 
             // clear timeout flags as a precaution to avoid triggering any additional transitions
@@ -651,6 +659,22 @@ bool NavEKF3_core::readyToUseExtNav(void) const
 #else
     return false;
 #endif // EK3_FEATURE_EXTERNAL_NAV
+}
+
+// return true if the filter is ready to start absolute aiding from position data received via the setLatLng interface
+bool NavEKF3_core::readyToUseSetLatLng(void) const
+{
+#if EK3_FEATURE_EXTERNAL_POSITION_FUSION
+    if (!frontend->option_is_enabled(NavEKF3::Option::SetLatLngFusion)) {
+        return false;
+    }
+
+    // setLatLngPosNE holds data received in the last 200 msec. Alignment requirements are as for GPS.
+    return (setLatLngUseTime_ms != 0) && (imuSampleTime_ms - setLatLngUseTime_ms < 200) &&
+           validOrigin && tiltAlignComplete && yawAlignComplete && (delAngBiasLearned || assume_zero_sideslip());
+#else
+    return false;
+#endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
 }
 
 // return true if we should use the compass

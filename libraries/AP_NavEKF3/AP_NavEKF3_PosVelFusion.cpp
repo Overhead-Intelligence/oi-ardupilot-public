@@ -193,8 +193,14 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
         return false;
     }
 
+#if EK3_FEATURE_EXTERNAL_POSITION_FUSION
+    // when fused, data received while not aiding can start absolute aiding, see readyToUseSetLatLng()
+    const bool canStartAiding = frontend->option_is_enabled(NavEKF3::Option::SetLatLngFusion);
+#else
+    const bool canStartAiding = false;
+#endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
     if (((imuSampleTime_ms - lastGpsPosPassTime_ms) < frontend->deadReckonDeclare_ms && !frontend->option_is_enabled(NavEKF3::Option::SetLatLngFusion))  ||
-        (PV_AidingMode == AID_NONE)
+        (PV_AidingMode == AID_NONE && !canStartAiding)
         || !validOrigin) {
         return false;
     }
@@ -234,6 +240,11 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
         const ftype posPredictError = 0.5f * manoeuvre_accel * sq(delaySec);
         setLatLngPosAcc = sqrtf(sq(setLatLngPosAcc) + sq(posPredictError));
         setLatLngPosNE = newPosNE + setLatLngPosOffsetNE;
+
+        if (PV_AidingMode == AID_NONE) {
+            // setAidingMode() will start absolute aiding from this position if the filter is ready
+            return readyToUseSetLatLng();
+        }
 
         // treat as an alternative position source
         // if GPS is passing alignment quality checks and is being fused, then update an offset to allow for drift

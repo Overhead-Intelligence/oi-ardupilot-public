@@ -941,6 +941,9 @@ private:
     // return true if the filter to be ready to use external nav data
     bool readyToUseExtNav(void) const;
 
+    // return true if the filter is ready to start absolute aiding from position data received via the setLatLng interface
+    bool readyToUseSetLatLng(void) const;
+
     // return true if we should use the range finder sensor
     bool useRngFinder(void) const;
 
