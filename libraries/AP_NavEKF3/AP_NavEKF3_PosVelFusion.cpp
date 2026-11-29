@@ -151,6 +151,14 @@ void NavEKF3_core::ResetPosition(resetDataSource posResetSource)
             // set the variances as received from external nav system data
             Pmut[7][7] = Pmut[8][8] = sq(extNavDataDelayed.posErr);
 #endif // EK3_FEATURE_EXTERNAL_NAV
+#if EK3_FEATURE_EXTERNAL_POSITION_FUSION
+        } else if (posResetSource == resetDataSource::SETLATLNG) {
+            // use the last position received via the setLatLng interface
+            stateStruct.position.xy() = setLatLngPosNE;
+            Pmut[7][7] = Pmut[8][8] = sq(setLatLngPosAcc);
+            lastSetlatLngPassTime_ms = imuSampleTime_ms;
+            lastResetlatLngTime_ms = imuSampleTime_ms;
+#endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
         }
     }
     for (uint8_t i=0; i<imu_buffer_length; i++) {
@@ -225,6 +233,7 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
         const float manoeuvre_accel = GRAVITY_MSS * 0.5f;
         const ftype posPredictError = 0.5f * manoeuvre_accel * sq(delaySec);
         setLatLngPosAcc = sqrtf(sq(setLatLngPosAcc) + sq(posPredictError));
+        setLatLngPosNE = newPosNE + setLatLngPosOffsetNE;
 
         // treat as an alternative position source
         // if GPS is passing alignment quality checks and is being fused, then update an offset to allow for drift
@@ -237,8 +246,8 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
             useSetLatLngAsMeasurement = useSetLatLngAsMeasurement || !gpsGoodToAlign;
         }
         if (useSetLatLngAsMeasurement) {
-            velPosObs[3] = newPosNE.x + setLatLngPosOffsetNE.x;
-            velPosObs[4] = newPosNE.y + setLatLngPosOffsetNE.y;
+            velPosObs[3] = setLatLngPosNE.x;
+            velPosObs[4] = setLatLngPosNE.y;
             if ((imuSampleTime_ms - lastSetlatLngPassTime_ms) < 5000) {
                 fusePosData = true;
                 setLatLngDataToFuse = true;
@@ -1037,8 +1046,20 @@ void NavEKF3_core::FuseVelPosNED()
                 // if velocity drift is being constrained, dont reset until gps passes quality checks
                 const bool posVarianceIsTooLarge = (frontend->_gpsGlitchRadiusMax > 0) && (P[8][8] + P[7][7]) > sq(ftype(frontend->_gpsGlitchRadiusMax));
                 if ((posTimeout || posVarianceIsTooLarge) && (!velAiding || gpsGoodToAlign)) {
+                    resetDataSource posResetSource = resetDataSource::DEFAULT;
+                    resetDataSource velResetSource = resetDataSource::DEFAULT;
+#if EK3_FEATURE_EXTERNAL_POSITION_FUSION
+                    if (setLatLngDataToFuse) {
+                        // GPS is not being used while setLatLng data is fused, and may not be a selected
+                        // source, so reset to the setLatLng data instead. It has no velocity, so a velocity
+                        // reset zeroes the velocity with a large variance.
+                        posResetSource = resetDataSource::SETLATLNG;
+                        velResetSource = resetDataSource::SETLATLNG;
+                    }
+#endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
+
                     // reset the position to the current external sensor position
-                    ResetPosition(resetDataSource::DEFAULT);
+                    ResetPosition(posResetSource);
 
                     // Don't fuse the same data we have used to reset states.
                     fusePosData = false;
@@ -1053,7 +1074,7 @@ void NavEKF3_core::FuseVelPosNED()
 
                     // Reset velocity if it has timed out
                     if (velTimeout) {
-                        ResetVelocity(resetDataSource::DEFAULT);
+                        ResetVelocity(velResetSource);
 
                         // Don't fuse the same data we have used to reset states.
                         fuseVelData = false;
