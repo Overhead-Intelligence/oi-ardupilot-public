@@ -12,6 +12,7 @@ import time
 
 from pymavlink import quaternion
 from pymavlink import mavutil
+from pymavlink import mavextra
 
 from pymavlink.rotmat import Vector3
 
@@ -22,6 +23,7 @@ from vehicle_test_suite import NotAchievedException
 from vehicle_test_suite import OldpymavlinkException
 from vehicle_test_suite import PreconditionFailedException
 from vehicle_test_suite import Test
+from vehicle_test_suite import Location
 from vehicle_test_suite import WaitModeTimeout
 from vehicle_test_suite import MAV_POS_TARGET_TYPE_MASK
 
@@ -762,7 +764,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             if tnow < tnext:
                 continue
             truth = self.get_location('SIMSTATE')
-            estimate = self.offset_location_ne(truth, north, east)
+            # offset_location_ne() reads .alt and .heading, which the frame-aware
+            # Location from get_location() does not carry; only lat/lng are needed
+            # here, as the estimate is sent with a NaN altitude
+            (est_lat, est_lng) = mavextra.gps_offset(truth.lat, truth.lng, east, north)
+            estimate = Location.latlon_only(est_lat, est_lng)
             tsent = self.get_sim_time_cached()
             self.mav.mav.command_int_send(
                 self.sysid_thismav(),
