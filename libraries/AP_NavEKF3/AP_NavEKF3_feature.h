@@ -54,7 +54,12 @@
 
 // Use of position set as a measurement
 #ifndef EK3_FEATURE_EXTERNAL_POSITION_FUSION
-#define EK3_FEATURE_EXTERNAL_POSITION_FUSION EK3_FEATURE_POSITION_RESET && HAL_PROGRAM_SIZE_LIMIT_KB > 2048
+// Upstream gates this at more than 2048kB, which excludes every 2MB board.
+// CubeOrangePlus reports exactly 2048, so the feature compiles out there, and a
+// board built for external position aiding silently gets an image without it.
+// Use the 1MB threshold the feature shipped with; see the flash figures in the
+// build summary for the headroom this leaves.
+#define EK3_FEATURE_EXTERNAL_POSITION_FUSION EK3_FEATURE_POSITION_RESET && HAL_PROGRAM_SIZE_LIMIT_KB > 1024
 #endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
 
 #if (EK3_FEATURE_EXTERNAL_POSITION_FUSION) && !(EK3_FEATURE_POSITION_RESET)
