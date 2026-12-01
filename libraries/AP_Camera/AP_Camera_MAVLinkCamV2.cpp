@@ -204,8 +204,30 @@ void AP_Camera_MAVLinkCamV2::find_camera()
 
     // search for a mavlink enabled camera
     if (_link == nullptr) {
-        // we expect that instance 0 has compid = MAV_COMP_ID_CAMERA, instance 1 has compid = MAV_COMP_ID_CAMERA2, etc
-        uint8_t compid = MIN(MAV_COMP_ID_CAMERA + _instance, MAV_COMP_ID_CAMERA6);
+        const int16_t compid = _params.mavlink_compid(_instance);
+        if (compid <= AP_CAMERA_MAX_ATTACHED_DEVICE_ID || compid > 255) {
+            if (now_ms - _last_config_warning_ms >= 10000) {
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "CAM%u_COMPID must be 0 or 7..255", unsigned(_instance + 1));
+                _last_config_warning_ms = now_ms;
+            }
+            return;
+        }
+        // Discovery is component-based, so only the first configured slot
+        // may claim an ID, including an earlier slot's implicit default.
+        for (uint8_t i = 0; i < _instance; i++) {
+            const auto &params = _frontend._params[i];
+            if (AP_Camera::CameraType(params.type.get()) != AP_Camera::CameraType::MAVLINK_CAMV2) {
+                continue;
+            }
+            if (compid != params.mavlink_compid(i)) {
+                continue;
+            }
+            if (now_ms - _last_config_warning_ms >= 10000) {
+                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "CAM%u_COMPID duplicates CAM%u", unsigned(_instance + 1), unsigned(i + 1));
+                _last_config_warning_ms = now_ms;
+            }
+            return;
+        }
         _link = GCS_MAVLINK::find_by_mavtype_and_compid(MAV_TYPE_CAMERA, compid, _sysid);
         if (_link == nullptr) {
             // have not yet found a camera so return
