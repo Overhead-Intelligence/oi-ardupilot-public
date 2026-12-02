@@ -378,6 +378,7 @@ private:
       calculate reference offset if needed
      */
     void update_reference_offset(void);
+    bool take_reference_sample(void);
 
 
     // parameters
@@ -387,11 +388,13 @@ private:
     AP_Int16 options; // option bits
     AP_Float offset_max;
     AP_Int16 config_cache_size;
+    AP_Float offset_fix;
 
     enum class Options {
         DisableDownload = (1U<<0),
         DisableDisk = (1U<<1),
         AcceptOldData = (1U<<2),
+        UseFixedOffset = (1U<<3),
     };
 
     inline bool option_set(enum Options option) const {
@@ -453,6 +456,20 @@ private:
     // calculated reference offset
     bool have_reference_offset;
     float reference_offset;
+
+    // sample taken at arming: the altitude at the reference location
+    // minus the terrain height there. Taken also when no offset is
+    // applied, so that it is always reported and logged
+    bool have_reference_sample;
+    float reference_sample;
+
+    // offset chosen at arming (the sample, or TERRAIN_OFS_FIX), before
+    // the TERRAIN_OFS_MAX limit
+    float reference_wanted;
+
+    // the reference is set on the main thread at arming and updated
+    // on the IO thread
+    HAL_Semaphore reference_sem;
 
 
     // cache the last terrain height (AMSL) of the AHRS current
