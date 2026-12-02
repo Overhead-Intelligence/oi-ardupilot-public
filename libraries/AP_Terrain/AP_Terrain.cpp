@@ -38,6 +38,10 @@ AP_Terrain *AP_Terrain::singleton;
 #define TERRAIN_ENABLE_DEFAULT 1
 #endif
 
+// warn when the sample at arming and the applied reference offset
+// differ by more than this (m)
+#define TERRAIN_REFERENCE_SAMPLE_WARN_M 6.0f
+
 // table of user settable parameters
 const AP_Param::GroupInfo AP_Terrain::var_info[] = {
     // @Param: ENABLE
@@ -57,8 +61,8 @@ const AP_Param::GroupInfo AP_Terrain::var_info[] = {
 
     // @Param: OPTIONS
     // @DisplayName: Terrain options
-    // @Description: Options to change behavior of terrain system. The Accept Old Terrain Data option can be used to accept terrain data generated from before the terrain database bugs were fixed. The bugs in the data were all fixed from 24th February 2026. If you really want to risk using the old terrain data then you can set this option, otherwise remove the old terrain data by formatting your microSD card or renaming the /APM/TERRAIN folder. Then downloaded updated data from https://terrain.ardupilot.org, or let the automatic terrain download repopulate your terrain data.
-    // @Bitmask: 0:Disable Download,1:Disable Disk,2:Accept Old Terrain Data
+    // @Description: Options to change behavior of terrain system. The Accept Old Terrain Data option can be used to accept terrain data generated from before the terrain database bugs were fixed. The bugs in the data were all fixed from 24th February 2026. If you really want to risk using the old terrain data then you can set this option, otherwise remove the old terrain data by formatting your microSD card or renaming the /APM/TERRAIN folder. Then downloaded updated data from https://terrain.ardupilot.org, or let the automatic terrain download repopulate your terrain data. The Use fixed reference offset option applies TERRAIN_OFS_FIX from arming in place of the offset measured at arming.
+    // @Bitmask: 0:Disable Download,1:Disable Disk,2:Accept Old Terrain Data,3:Use fixed reference offset
     // @User: Advanced
     AP_GROUPINFO("OPTIONS",   2, AP_Terrain, options, 0),
 
@@ -72,7 +76,7 @@ const AP_Param::GroupInfo AP_Terrain::var_info[] = {
 
     // @Param: OFS_MAX
     // @DisplayName: Terrain reference offset maximum
-    // @Description: The maximum adjustment of terrain altitude based on the assumption that the vehicle is on the ground when it is armed. When the vehicle is armed the location of the vehicle is recorded, and when terrain data is available for that location a height adjustment for terrain data is calculated that aligns the terrain height at that location with the altitude recorded at arming. This height adjustment is applied to all terrain data. This parameter clamps the amount of adjustment. A value of zero disables the use of terrain height adjustment.
+    // @Description: The maximum adjustment of terrain altitude based on the assumption that the vehicle is on the ground when it is armed. When the vehicle is armed the location of the vehicle is recorded, and when terrain data is available for that location a height adjustment for terrain data is calculated that aligns the terrain height at that location with the altitude recorded at arming. This height adjustment is applied to all terrain data. This parameter clamps the amount of adjustment. A value of zero disables the use of terrain height adjustment. The height difference at arming is reported and logged (TOFS) whatever this is set to.
     // @Units: m
     // @Range: 0 50
     // @User: Advanced
@@ -84,6 +88,14 @@ const AP_Param::GroupInfo AP_Terrain::var_info[] = {
     // @Range: 0 128
     // @User: Advanced
     AP_GROUPINFO("CACHE_SZ",  5, AP_Terrain, config_cache_size, TERRAIN_GRID_BLOCK_CACHE_SIZE),
+
+    // @Param: OFS_FIX
+    // @DisplayName: Terrain fixed reference offset
+    // @Description: Reference offset applied to all terrain data from arming when TERRAIN_OPTIONS bit 3 (Use fixed reference offset) is set, in place of the offset measured at arming. Limited by TERRAIN_OFS_MAX, which must be above zero. A change takes effect at the next arming. For vehicles whose altitude comes from GPS, where the offset measured at arming carries the GPS height error of that moment into the whole flight. Set it from the arming samples (TOFS.Smp) of earlier flights at the same site. Not for vehicles whose altitude comes from the barometer, where the offset measured at arming cancels the error in the home altitude.
+    // @Units: m
+    // @Range: -50 50
+    // @User: Advanced
+    AP_GROUPINFO("OFS_FIX",  6, AP_Terrain, offset_fix, 0),
 
     AP_GROUPEND
 };
@@ -544,7 +556,10 @@ void AP_Terrain::set_reference_location(void)
         return;
     }
 
+    WITH_SEMAPHORE(reference_sem);
+
     have_reference_offset = false;
+    have_reference_sample = false;
     have_reference_loc = ahrs.get_location(reference_loc);
 
     update_reference_offset();
@@ -556,39 +571,83 @@ void AP_Terrain::set_reference_location(void)
  */
 void AP_Terrain::update_reference_offset(void)
 {
-    // TERR_OFS_MAX of zero means no adjustment
+    WITH_SEMAPHORE(reference_sem);
+
+    if (!have_reference_sample) {
+        if (!have_reference_loc) {
+            // no reference available yet
+            return;
+        }
+        if (!take_reference_sample()) {
+            // no terrain data at the reference location yet
+            return;
+        }
+    }
+
+    // TERRAIN_OFS_MAX of zero means no adjustment. Applied on every
+    // call to allow for a change to TERRAIN_OFS_MAX while flying
     if (!is_positive(offset_max)) {
         have_reference_offset = false;
         return;
     }
+    reference_offset = constrain_float(reference_wanted, -offset_max, offset_max);
+    have_reference_offset = true;
+}
 
-    // allow for change to TERRAIN_OFS_MAX while flying
-    if (have_reference_offset) {
-        reference_offset = constrain_float(reference_offset, -offset_max, offset_max);
-        return;
-    }
-
-    if (!have_reference_loc) {
-        // no reference available yet
-        return;
-    }
-
-    // calculate adjustment
+/*
+  take the sample at the reference location, choose the offset for
+  this flight, and report and log both. Returns false if there is no
+  terrain data at the reference location yet
+ */
+bool AP_Terrain::take_reference_sample(void)
+{
     float height;
-    if (!height_amsl(reference_loc, height)) {
-        return;
+    if (!height_amsl(reference_loc, height, false)) {
+        return false;
     }
     int32_t alt_cm;
     if (!reference_loc.get_alt_cm(Location::AltFrame::ABSOLUTE, alt_cm)) {
-        return;
+        return false;
     }
-    const float adjustment = alt_cm*0.01 - height;
-    reference_offset = constrain_float(adjustment, -offset_max, offset_max);
-    if (fabsf(adjustment) > offset_max.get()+0.5) {
+    reference_sample = alt_cm*0.01 - height;
+
+    // a fixed offset stands in for the sample on vehicles whose
+    // altitude at arming is a single GPS height reading
+    const bool use_fixed = option_set(Options::UseFixedOffset);
+    reference_wanted = use_fixed ? offset_fix.get() : reference_sample;
+    have_reference_sample = true;
+
+    const bool apply = is_positive(offset_max);
+    const float applied = apply ? constrain_float(reference_wanted, -offset_max, offset_max) : 0;
+    GCS_SEND_TEXT(MAV_SEVERITY_INFO, "Terrain: offset %.1fm, arming sample %.1fm",
+                  applied, reference_sample);
+    if (apply && fabsf(reference_wanted) > offset_max.get()+0.5) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Terrain: clamping offset %.0f to %.0f",
-                      adjustment, reference_offset);
+                      reference_wanted, applied);
+    } else if (fabsf(reference_sample - applied) > TERRAIN_REFERENCE_SAMPLE_WARN_M) {
+        // with no offset or a fixed one, the sample is far from the
+        // terrain data, or the fixed offset is from another site
+        GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Terrain: arming sample %.1fm is %.1fm from offset",
+                      reference_sample, reference_sample - applied);
     }
-    have_reference_offset = true;
+
+#if HAL_LOGGING_ENABLED
+    // @LoggerMessage: TOFS
+    // @Description: Terrain reference offset, written once per arming
+    // @Field: TimeUS: Time since system startup
+    // @Field: Smp: arming sample: altitude at arming minus the terrain height there
+    // @Field: Ofs: reference offset applied to all terrain data
+    // @Field: Max: TERRAIN_OFS_MAX
+    // @Field: Fix: 1 if TERRAIN_OFS_FIX is applied in place of the sample
+    AP::logger().Write("TOFS", "TimeUS,Smp,Ofs,Max,Fix", "smmm-", "F000-", "QfffB",
+                       AP_HAL::micros64(),
+                       reference_sample,
+                       applied,
+                       offset_max.get(),
+                       uint8_t(use_fixed));
+#endif
+
+    return true;
 }
 
 
