@@ -64,9 +64,43 @@ the release section.
 
 `scripts/release-assets.sh` is the hook the buttons call. SW 2 runs it as a preview on the
 release pull request and SW 3 runs it again before anything is tagged, so a release can never
-exist without its firmware. It builds ArduPlane for each board in its `BOARDS` list — currently
-`CubeOrangePlus` — and attaches the `.apj`, the raw `.bin`, the with-bootloader `.hex`, a build
-manifest and `SHA256SUMS.txt`. Adding a board is a one-word change to `BOARDS`.
+exist without its firmware. It builds ArduPlane for each board in its `BOARDS` list and attaches
+the images, a build manifest and `SHA256SUMS.txt`. A new board is a word in `BOARDS` and a line
+in `board_id_for`. Every release carries two builds of the same commit:
+
+| Board | Release files | What it is |
+|---|---|---|
+| `CubeOrangePlus` | `arduplane-CubeOrangePlus-<tag>.apj`, `.bin`, `_with_bl.hex` | The open build. Any firmware can be loaded over it. |
+| `CubeOrangePlus-ODID` | `arduplane-CubeOrangePlus-ODID-L-<tag>.apj` | The locked Remote ID build: its own board id, Remote ID compiled in, `DID_ENABLE` and `DID_OPTIONS` read-only. |
+
+The locked image loads only on a board that already carries the ODID bootloader, and such a
+board accepts no other build. Installing that bootloader is a separate, one-time step per
+board; the release deliberately ships no with-bootloader image for it, because one written over
+DFU would lock any board it was put on.
+
+The `-L` marks the locked build. Both builds' file names contain `CubeOrangePlus`, so a tool
+that picks an image for a board has to match the whole name; one that only looks for the board
+name inside it can take the locked image for an open board. The hook fails if an image's board
+id is not its board's.
+
+A third build, `CubeOrangePlus-ODID-DEV`, is not part of a release. It lives on the
+`odid-unlocked` branch: Remote ID compiled in with nothing locked, for development and bench
+testing only. That branch's `README.md` says what it is for and how it is built.
+
+### The pinned ODID bootloader
+
+`Tools/bootloaders/CubeOrangePlus-ODID_bl.bin` is **not upstream's file**. The copy upstream
+ships for this board reports the open board's id
+([ArduPilot/ardupilot#33897](https://github.com/ArduPilot/ardupilot/pull/33897)), so it does not
+lock anything, and the locked firmware embeds whatever is at that path: "update bootloader" from
+a ground station writes it to the board. A board rewritten with upstream's copy stops booting
+the locked image.
+
+The file here is a rebuild from `hwdef/CubeOrangePlus-ODID/hwdef-bl.dat` that reports the ODID
+id, and `scripts/release-assets.sh` refuses to build unless its SHA-256 is the one pinned in the
+script. **A rebase onto a newer upstream release will try to bring upstream's copy back.** Keep
+this one, or replace it on purpose and change the pin in the same pull request, after a test on
+a board.
 
 The hook runs on a clean `ubuntu-24.04` runner with no toolchain and no submodules, so it
 installs the Arm toolchain ArduPilot pins and waf's Python packages itself.
