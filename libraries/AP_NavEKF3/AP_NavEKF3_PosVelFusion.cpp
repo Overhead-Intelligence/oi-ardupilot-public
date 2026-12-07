@@ -271,6 +271,8 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
             if ((imuSampleTime_ms - lastSetlatLngPassTime_ms) < 5000) {
                 fusePosData = true;
                 setLatLngDataToFuse = true;
+                // may be left set by the last SelectVelPosFusion()
+                fusingStationaryZeroVel = false;
                 FuseVelPosNED();
                 setLatLngDataToFuse = false;
             } else {
