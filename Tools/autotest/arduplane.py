@@ -779,6 +779,149 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("flying home")
         self.fly_home_land_and_disarm()
 
+    def feed_external_position_estimates(self, duration, north, east, accuracy, period=0.5):
+        '''send MAV_CMD_EXTERNAL_POSITION_ESTIMATE at least period seconds
+        apart for duration seconds, at the SITL truth position moved north and east
+        by the given metres.  Returns the count of each COMMAND_ACK result
+        and, for each estimate sent, (seconds since the first, last
+        EKF_STATUS_REPORT flags, distance from the vehicle position to the
+        estimate, distance from the vehicle position to the truth)'''
+        acks = {}
+        status = {"flags": 0}
+
+        def hook(mav, m):
+            t = m.get_type()
+            if t == 'EKF_STATUS_REPORT':
+                status["flags"] = m.flags
+            elif t == 'COMMAND_ACK' and m.command == mavutil.mavlink.MAV_CMD_EXTERNAL_POSITION_ESTIMATE:
+                acks[m.result] = acks.get(m.result, 0) + 1
+                if m.result != mavutil.mavlink.MAV_RESULT_ACCEPTED:
+                    self.progress("Estimate refused (result %u) at %.1fs" %
+                                  (m.result, self.get_sim_time_cached() - tstart))
+
+        samples = []
+        tstart = self.get_sim_time()
+        tnext = tstart
+        self.context_push()
+        self.install_message_hook_context(hook)
+        while True:
+            tnow = self.get_sim_time()
+            if tnow - tstart > duration:
+                break
+            if tnow < tnext:
+                continue
+            truth = self.get_location('SIMSTATE')
+            estimate = self.offset_location_ne(truth, north, east)
+            tsent = self.get_sim_time_cached()
+            self.mav.mav.command_int_send(
+                self.sysid_thismav(),
+                1,
+                mavutil.mavlink.MAV_FRAME_GLOBAL,
+                mavutil.mavlink.MAV_CMD_EXTERNAL_POSITION_ESTIMATE,
+                0,  # current
+                0,  # autocontinue
+                tsent,  # transmit time
+                0.05,  # processing delay, keeps the timestamp behind the EKF's IMU time
+                accuracy,
+                float("nan"),
+                int(estimate.lat * 1e7),
+                int(estimate.lng * 1e7),
+                float("nan"),  # altitude
+            )
+            # time the next estimate from this one being sent, as setLatLng
+            # refuses estimates less than 200ms apart
+            tnext = tsent + period
+            here = self.get_location()
+            samples.append((
+                tnow - tstart,
+                status["flags"],
+                self.get_distance(here, estimate),
+                self.get_distance(here, truth),
+            ))
+        self.context_pop()
+        self.progress("COMMAND_ACK results: %s" % str(acks))
+        return acks, samples
+
+    def assert_external_position_estimates_followed(self, samples, settle_time, max_distance):
+        '''check that, settle_time seconds after the first estimate was sent,
+        the EKF had an absolute position, was not in constant position mode
+        and its position stayed within max_distance of the estimates'''
+        settled = [s for s in samples if s[0] >= settle_time]
+        for (t, flags, to_estimate, to_truth) in settled[::4]:
+            self.progress("t=%.1fs flags=0x%x to estimate=%.1fm to truth=%.1fm" % (t, flags, to_estimate, to_truth))
+        if len(settled) == 0:
+            raise NotAchievedException("No estimates sent after %.0fs" % settle_time)
+        for (t, flags, to_estimate, to_truth) in settled:
+            if not flags & mavutil.mavlink.ESTIMATOR_POS_HORIZ_ABS:
+                raise NotAchievedException("No absolute position at t=%.1fs (flags=0x%x)" % (t, flags))
+            if flags & mavutil.mavlink.ESTIMATOR_CONST_POS_MODE:
+                raise NotAchievedException("Constant position mode at t=%.1fs (flags=0x%x)" % (t, flags))
+            if to_estimate > max_distance:
+                raise NotAchievedException(
+                    "Position %.1fm from the estimate and %.1fm from the truth at t=%.1fs" %
+                    (to_estimate, to_truth, t))
+
+    def ExternalPositionEstimateNotAiding(self):
+        '''EK3 SetLatLngFusion: an EKF that has stopped aiding starts again from external position estimates'''
+        if not hasattr(mavutil.mavlink, 'MAV_CMD_EXTERNAL_POSITION_ESTIMATE'):
+            raise OldpymavlinkException("pymavlink too old; upgrade pymavlink to get MAV_CMD_EXTERNAL_POSITION_ESTIMATE")  # noqa
+        self.set_parameter("EK3_OPTIONS", 16)  # SetLatLngFusion
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        # leave the EKF with no horizontal position source and with optical
+        # flow, which is not fitted, for horizontal velocity
+        self.set_parameters({
+            "EK3_SRC1_POSXY": 0,
+            "EK3_SRC1_VELXY": 5,
+            "EK3_SRC1_VELZ": 0,
+        })
+        self.wait_statustext("EKF3 IMU0 stopped aiding", check_context=True, timeout=60)
+
+        self.progress("Sending estimates 150m north of the vehicle")
+        acks, samples = self.feed_external_position_estimates(30, 150, 0, accuracy=10)
+        restarted = self.statustext_in_collections("EKF3 IMU0 is using external position")
+        self.context_pop()
+        self.disarm_vehicle(force=True)
+
+        accepted = acks.get(mavutil.mavlink.MAV_RESULT_ACCEPTED, 0)
+        if accepted != len(samples):
+            raise NotAchievedException("%u of %u estimates accepted: %s" % (accepted, len(samples), str(acks)))
+        if restarted is None:
+            raise NotAchievedException("EKF did not start aiding from the estimates")
+        self.assert_external_position_estimates_followed(samples, settle_time=2, max_distance=15)
+
+    def ExternalPositionEstimateLargeAccuracy(self):
+        '''EK3 SetLatLngFusion: fused estimates less accurate than EK3_GLITCH_RAD reset the EKF to the estimate, not to GPS'''
+        if not hasattr(mavutil.mavlink, 'MAV_CMD_EXTERNAL_POSITION_ESTIMATE'):
+            raise OldpymavlinkException("pymavlink too old; upgrade pymavlink to get MAV_CMD_EXTERNAL_POSITION_ESTIMATE")  # noqa
+        self.set_parameter("EK3_OPTIONS", 16)  # SetLatLngFusion
+        self.takeoff(alt=100, mode='TAKEOFF')
+        self.change_mode('CIRCLE')
+
+        self.context_push()
+        # GPS is still received but is no longer an EKF source
+        self.set_parameters({
+            "EK3_SRC1_POSXY": 0,
+            "EK3_SRC1_VELXY": 5,
+            "EK3_SRC1_VELZ": 0,
+        })
+        # an accuracy of 100m puts the position variance after each
+        # estimate's reset far beyond EK3_GLITCH_RAD squared, so the next
+        # fused estimate resets the position again
+        self.progress("Sending estimates 300m east of the vehicle, accuracy 100m")
+        acks, samples = self.feed_external_position_estimates(60, 0, 300, accuracy=100)
+        self.context_pop()
+
+        accepted = acks.get(mavutil.mavlink.MAV_RESULT_ACCEPTED, 0)
+        if accepted != len(samples):
+            raise NotAchievedException("%u of %u estimates accepted: %s" % (accepted, len(samples), str(acks)))
+        self.assert_external_position_estimates_followed(samples, settle_time=20, max_distance=75)
+
+        self.reboot_sitl(force=True)
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -9636,6 +9779,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.RudderArmedTakeoffRequiresNeutralThrottle,
             self.MODE_SWITCH_RESET,
             self.ExternalPositionEstimate,
+            self.ExternalPositionEstimateNotAiding,
+            self.ExternalPositionEstimateLargeAccuracy,
             self.SagetechMXS,
             self.MAV_CMD_GUIDED_CHANGE_ALTITUDE,
             self.MAV_CMD_PREFLIGHT_CALIBRATION,

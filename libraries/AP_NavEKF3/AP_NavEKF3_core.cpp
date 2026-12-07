@@ -449,6 +449,7 @@ void NavEKF3_core::InitialiseVariables()
     // used for fusion of data received via the setLatLng interface
     setLatLngUseTime_ms = 0;
     setLatLngPosOffsetNE.zero();
+    setLatLngPosNE.zero();
     setLatLngDataToFuse = false;
     lastSetlatLngPassTime_ms = 0;
     lastResetlatLngTime_ms = 0;

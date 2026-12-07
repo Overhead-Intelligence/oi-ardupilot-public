@@ -725,7 +725,8 @@ private:
         BARO=4,         // Use Baro height
         MAG=5,          // Use magnetometer data
         RNGFND=6,       // Use rangefinder data
-        EXTNAV=7        // Use external nav data
+        EXTNAV=7,       // Use external nav data
+        SETLATLNG=8     // Use position data received via the setLatLng interface
     };
 
     // specifies the method to be used when fusing yaw observations
@@ -939,6 +940,9 @@ private:
 
     // return true if the filter to be ready to use external nav data
     bool readyToUseExtNav(void) const;
+
+    // return true if the filter is ready to start absolute aiding from position data received via the setLatLng interface
+    bool readyToUseSetLatLng(void) const;
 
     // return true if we should use the range finder sensor
     bool useRngFinder(void) const;
@@ -1710,6 +1714,7 @@ private:
     // fusion of data received via the setLatLng interface
     uint32_t setLatLngUseTime_ms; // last time the setLatLng data was received and used
     Vector2F setLatLngPosOffsetNE; // NE position offset in metres added to the received position
+    Vector2F setLatLngPosNE;       // NE position in metres of the last setLatLng data received, including the offset
     bool setLatLngDataToFuse;      // true when there is new setLatLng position data to fuse
     uint32_t lastSetlatLngPassTime_ms; // last time setLatLng position data was fused
     uint32_t lastResetlatLngTime_ms; // last time setLatLng position data was reset
