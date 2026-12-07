@@ -1,19 +1,15 @@
 name: ODID-DEV build
 
 # Builds the CubeOrangePlus-ODID-DEV image whenever the odid-unlocked branch
-# moves, keeps it as a download on the run, and publishes it as a PRE-RELEASE
-# tagged odid-dev-v<VERSION>, one per release this branch has been brought up
-# to. This is the Remote ID development build, for bench testing only
-# (README.md, "This branch: Remote ID development build").
+# moves, and commits it into the branch's odid-dev-firmware/ folder, so the
+# current image is one click away for anyone looking at the branch. It is never
+# attached to a release and never appears on the Releases page: this is the
+# Remote ID development build, for bench testing only (README.md, "This
+# branch: Remote ID development build").
 #
-# Why a pre-release, and why that tag:
-#   - It is never "latest", and anything that offers firmware from this
-#     repository's releases is expected to skip pre-releases, so the
-#     development build is not offered to an aircraft as an update.
-#   - Tags of the form vX.Y.Z belong to the release buttons. odid-dev-v<VERSION>
-#     is outside that form on purpose and is made only by this workflow.
-#   - A later push for the same version replaces the pre-release and its tag,
-#     so the tag always names the commit the image was built from.
+# The commit is made through the GitHub API with the workflow's own token. Such
+# a commit is signed by GitHub, and a push made with that token does not start
+# workflows, so this one does not run again on its own commit.
 #
 # This file exists only on the odid-unlocked branch, so it only ever runs
 # there.
@@ -24,7 +20,7 @@ on:
       - odid-unlocked
 
 permissions:
-  contents: write   # create the pre-release and its tag
+  contents: write   # commit the image into odid-dev-firmware/
 
 concurrency:
   group: odid-dev-build-${{ github.ref }}
@@ -62,26 +58,37 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Publish the pre-release
+      - name: Commit the image into odid-dev-firmware/
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ver="$(tr -d '[:space:]' < VERSION)"
-          tag="odid-dev-v${ver}"
-          {
-            echo '**Development build. Not a release. Not for normal flight.**'
-            echo
-            echo "ArduPlane for the Cube Orange+ with Remote ID compiled in and nothing locked, built from the odid-unlocked branch at the level of release v${ver}. It loads on a stock board like any other firmware. An aircraft that has to comply with Remote ID rules flies the locked release build, CubeOrangePlus-ODID-L, from a normal release."
-            echo
-            echo '```'
-            cat odid-dev-build/NOT-FOR-FLIGHT.txt
-            echo '```'
-          } > "$RUNNER_TEMP/notes.md"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release delete "$tag" --yes --cleanup-tag
+          repo="$GITHUB_REPOSITORY"
+          dir="odid-dev-firmware"
+
+          # The folder holds the current image only: drop what it held before.
+          entries='[]'
+          # (The listing fails, harmlessly, the first time: there is no folder yet.)
+          if olds="$(gh api "repos/$repo/contents/$dir?ref=$GITHUB_SHA" --jq '.[].path' 2>/dev/null)"; then
+            for old in $olds; do
+              entries="$(jq -c --arg p "$old" '. + [{path: $p, mode: "100644", type: "blob", sha: null}]' <<<"$entries")"
+            done
           fi
-          gh release create "$tag" odid-dev-build/* \
-            --target "$GITHUB_SHA" \
-            --title "v${ver} ODID-DEV (development build, not for normal flight)" \
-            --notes-file "$RUNNER_TEMP/notes.md" \
-            --prerelease --latest=false
+          for f in odid-dev-build/*; do
+            path="$dir/$(basename "$f")"
+            blob="$(base64 -w0 "$f" | jq -Rs '{content: ., encoding: "base64"}' |
+              gh api "repos/$repo/git/blobs" --input - --jq .sha)"
+            entries="$(jq -c --arg p "$path" --arg s "$blob" \
+              'map(select(.path != $p)) + [{path: $p, mode: "100644", type: "blob", sha: $s}]' <<<"$entries")"
+          done
+
+          base_tree="$(git rev-parse "$GITHUB_SHA^{tree}")"
+          tree="$(jq -n --arg b "$base_tree" --argjson t "$entries" '{base_tree: $b, tree: $t}' |
+            gh api "repos/$repo/git/trees" --input - --jq .sha)"
+          ver="$(tr -d '[:space:]' < VERSION)"
+          msg="chore(odid-dev): image of v${ver} built from ${GITHUB_SHA:0:8}"
+          commit="$(jq -n --arg m "$msg" --arg t "$tree" --arg p "$GITHUB_SHA" \
+            '{message: $m, tree: $t, parents: [$p]}' |
+            gh api "repos/$repo/git/commits" --input - --jq .sha)"
+          # Not forced: if the branch moved while this ran, the newer push's own
+          # run commits its image instead.
+          gh api -X PATCH "repos/$repo/git/refs/heads/odid-unlocked" -f sha="$commit" -F force=false --jq .object.sha

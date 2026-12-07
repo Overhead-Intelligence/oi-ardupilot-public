@@ -24,19 +24,19 @@
 >
 > How to tell them apart on an aircraft: this build names itself `OI-<version>-ODID-DEV` in the
 > ground station's banner and in the dataflash log, and its file is
-> `arduplane-CubeOrangePlus-ODID-DEV-v<version>-<commit>.apj`, shipped with a
+> `arduplane-CubeOrangePlus-ODID-DEV-v<version>-<commit>.apj`, kept with a
 > `NOT-FOR-FLIGHT.txt` beside it.
 >
 > ### Getting the image
 >
-> Each release has a matching pre-release on the Releases page, tagged `odid-dev-v<version>` and
-> titled "ODID-DEV (development build, not for normal flight)". It carries this build only. It
-> is marked as a pre-release so that it is never the "latest" release and is not offered to an
-> aircraft as an update.
+> **The current image is in this branch, in [`odid-dev-firmware/`](odid-dev-firmware/)**: the
+> `.apj`, a `NOT-FOR-FLIGHT.txt` that says what it was built from, and its checksums. Open the
+> `.apj` there and use the download button.
 >
-> The *ODID-DEV build* workflow in the Actions tab makes it on every push to this branch; a
-> later push for the same version replaces it. To build locally on Linux:
-> `bash scripts/build-odid-dev.sh`.
+> The *ODID-DEV build* workflow in the Actions tab builds the image on every push to this branch
+> and commits it into that folder, replacing the one before. The commit in the file name is the
+> one the image was built from. It is never attached to a release and does not appear on the
+> Releases page. To build locally on Linux: `bash scripts/build-odid-dev.sh`.
 >
 > Remote ID stays off until it is set up: `DID_ENABLE 1`, `DID_MAVPORT` set to the serial port
 > the module is on (or `DID_CANDRIVER` for a DroneCAN module), then a reboot. Leave bit 2 of
@@ -46,7 +46,8 @@
 > ### How this branch is kept
 >
 > It is the newest release plus the files that make this build
-> (`scripts/build-odid-dev.sh`, `.github/workflows/odid-dev-build.yml` and this notice). After
+> (`scripts/build-odid-dev.sh`, `.github/workflows/odid-dev-build.yml`, this notice and the built
+> image in `odid-dev-firmware/`). After
 > each release, a pull request merges `main` into it; it is never rebased or force-pushed, and
 > nothing else lands here. Firmware changes go to `development` like any other and arrive here
 > with the next release. Nothing from this branch is merged anywhere.
