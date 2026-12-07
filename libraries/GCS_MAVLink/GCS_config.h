@@ -6,6 +6,7 @@
 #include <AP_InertialSensor/AP_InertialSensor_config.h>
 #include <AP_Arming/AP_Arming_config.h>
 #include <AP_RangeFinder/AP_RangeFinder_config.h>
+#include <AP_AHRS/AP_AHRS_config.h>
 
 #ifndef HAL_GCS_ENABLED
 #define HAL_GCS_ENABLED 1
@@ -159,3 +160,9 @@
 #ifndef AP_MAVLINK_SET_GPS_GLOBAL_ORIGIN_MESSAGE_ENABLED
 #define AP_MAVLINK_SET_GPS_GLOBAL_ORIGIN_MESSAGE_ENABLED (HAL_GCS_ENABLED && AP_AHRS_ENABLED)
 #endif  // AP_MAVLINK_SET_GPS_GLOBAL_ORIGIN_MESSAGE_ENABLED
+
+// MAV_EST_SYSID and MAV_EST_COMPID: the MAVLink source allowed to send
+// external position and wind estimates
+#ifndef AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
+#define AP_MAVLINK_ESTIMATE_SOURCE_ENABLED (HAL_GCS_ENABLED && (AP_AHRS_POSITION_RESET_ENABLED || AP_AHRS_EXTERNAL_WIND_ESTIMATE_ENABLED))
+#endif  // AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
