@@ -894,7 +894,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.assert_external_position_estimates_followed(samples, settle_time=2, max_distance=15)
 
     def ExternalPositionEstimateLargeAccuracy(self):
-        '''EK3 SetLatLngFusion: fused estimates less accurate than EK3_GLITCH_RAD reset the EKF to the estimate, not to GPS'''
+        '''EK3 SetLatLngFusion: fused estimates less accurate than EK3_GLITCH_RAD are followed, not replaced by GPS'''
         if not hasattr(mavutil.mavlink, 'MAV_CMD_EXTERNAL_POSITION_ESTIMATE'):
             raise OldpymavlinkException("pymavlink too old; upgrade pymavlink to get MAV_CMD_EXTERNAL_POSITION_ESTIMATE")  # noqa
         self.set_parameter("EK3_OPTIONS", 16)  # SetLatLngFusion
@@ -908,9 +908,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             "EK3_SRC1_VELXY": 5,
             "EK3_SRC1_VELZ": 0,
         })
-        # an accuracy of 100m puts the position variance after each
-        # estimate's reset far beyond EK3_GLITCH_RAD squared, so the next
-        # fused estimate resets the position again
+        # an accuracy of 100m puts the position variance after the first
+        # estimate's reset far beyond EK3_GLITCH_RAD squared
         self.progress("Sending estimates 300m east of the vehicle, accuracy 100m")
         acks, samples = self.feed_external_position_estimates(60, 0, 300, accuracy=100)
         self.context_pop()
@@ -919,6 +918,62 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if accepted != len(samples):
             raise NotAchievedException("%u of %u estimates accepted: %s" % (accepted, len(samples), str(acks)))
         self.assert_external_position_estimates_followed(samples, settle_time=20, max_distance=75)
+
+        self.reboot_sitl(force=True)
+
+    def ExternalPositionEstimateFusedKeepsVelocity(self):
+        '''EK3 SetLatLngFusion: fusing estimates after position aiding has timed out keeps the velocity'''
+        if not hasattr(mavutil.mavlink, 'MAV_CMD_EXTERNAL_POSITION_ESTIMATE'):
+            raise OldpymavlinkException("pymavlink too old; upgrade pymavlink to get MAV_CMD_EXTERNAL_POSITION_ESTIMATE")  # noqa
+        self.set_parameters({
+            "EK3_OPTIONS": 16,  # SetLatLngFusion
+            "SIM_WIND_SPD": 10,
+            "SIM_WIND_DIR": 180,
+        })
+        self.takeoff(alt=100, mode='TAKEOFF')
+        self.change_mode('CIRCLE')
+
+        self.context_push()
+        self.context_set_message_rate_hz('SIM_STATE', 10)
+        vel = {"max_err": 0.0, "max_err_t": 0.0, "truth": None}
+
+        def hook(mav, m):
+            t = m.get_type()
+            if t == 'SIM_STATE':
+                vel["truth"] = (m.vn, m.ve)
+            elif t == 'GLOBAL_POSITION_INT' and vel["truth"] is not None and "tstart" in vel:
+                err = math.hypot(m.vx * 0.01 - vel["truth"][0], m.vy * 0.01 - vel["truth"][1])
+                if err > vel["max_err"]:
+                    vel["max_err"] = err
+                    vel["max_err_t"] = self.get_sim_time_cached() - vel["tstart"]
+
+        self.install_message_hook_context(hook)
+        # GPS is still received but is no longer an EKF source; after 10 seconds
+        # without position aiding the EKF times out position and velocity aiding
+        self.set_parameters({
+            "EK3_SRC1_POSXY": 0,
+            "EK3_SRC1_VELXY": 5,
+            "EK3_SRC1_VELZ": 0,
+        })
+        self.delay_sim_time(15, reason="position and velocity aiding to time out")
+
+        # the first estimate resets the position and the rest are fused. Their
+        # accuracy puts the position variance beyond EK3_GLITCH_RAD squared,
+        # which must not reset the velocity: with it zeroed, airspeed fusion
+        # drives the velocity downwind, away from the direction of flight
+        self.progress("Sending estimates at the vehicle every 2s, accuracy 50m")
+        vel["tstart"] = self.get_sim_time()
+        acks, samples = self.feed_external_position_estimates(40, 0, 0, accuracy=50, period=2)
+        self.context_pop()
+
+        accepted = acks.get(mavutil.mavlink.MAV_RESULT_ACCEPTED, 0)
+        if accepted != len(samples):
+            raise NotAchievedException("%u of %u estimates accepted: %s" % (accepted, len(samples), str(acks)))
+        self.progress("Largest velocity error %.1fm/s at t=%.1fs" % (vel["max_err"], vel["max_err_t"]))
+        if vel["max_err"] > 10:
+            raise NotAchievedException("Velocity %.1fm/s from the truth at t=%.1fs" %
+                                       (vel["max_err"], vel["max_err_t"]))
+        self.assert_external_position_estimates_followed(samples, settle_time=10, max_distance=50)
 
         self.reboot_sitl(force=True)
 
@@ -9781,6 +9836,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.ExternalPositionEstimate,
             self.ExternalPositionEstimateNotAiding,
             self.ExternalPositionEstimateLargeAccuracy,
+            self.ExternalPositionEstimateFusedKeepsVelocity,
             self.SagetechMXS,
             self.MAV_CMD_GUIDED_CHANGE_ALTITUDE,
             self.MAV_CMD_PREFLIGHT_CALIBRATION,
