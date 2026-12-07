@@ -1,0 +1,18 @@
+Overhead Intelligence ArduPlane firmware: Remote ID DEVELOPMENT build
+
+arduplane-CubeOrangePlus-ODID-DEV-v1.0.0-de2ca190.apj
+
+FOR DEVELOPMENT AND BENCH TESTING ONLY. NOT A RELEASE. NOT FOR NORMAL FLIGHT.
+
+Remote ID is compiled in but nothing is locked: it can be switched off, and any
+other firmware can be loaded over this one. An aircraft that has to comply with
+Remote ID rules flies the locked release build (CubeOrangePlus-ODID-L), not this.
+
+built from:       branch odid-unlocked, commit de2ca19090832498d278b17c33073e8150430850
+release it tracks: v1.0.0
+upstream base:    ArduPlane V4.7.2
+firmware string:  OI-1.0.0-ODID-DEV
+board:            CubeOrangePlus (board id 1063, stock bootloader)
+flash:            1722960 bytes
+built:            2026-12-07T20:58Z
+toolchain:        arm-none-eabi-gcc 10.2.1

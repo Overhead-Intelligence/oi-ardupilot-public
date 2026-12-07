@@ -1,0 +1,2 @@
+418caad4d3cfa41bcd668e4a9c4c9ce0ab69fd3bc127b3338c7092091acd16b5  arduplane-CubeOrangePlus-ODID-DEV-v1.0.0-de2ca190.apj
+229b91701398e42cc16c2ebe2897ff5f0298d80df31dae93f98589cd332384ff  NOT-FOR-FLIGHT.txt
