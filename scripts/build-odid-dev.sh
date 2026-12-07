@@ -70,18 +70,20 @@ command -v arm-none-eabi-gcc >/dev/null 2>&1 || fail "arm-none-eabi-gcc is still
 ARM_VER="$(arm-none-eabi-gcc -dumpversion)"
 
 # The empy distribution's module is called "em" (see scripts/release-assets.sh).
-if ! python3 -c "import em" >/dev/null 2>&1; then
+# pyserial is needed by a build with Remote ID in it: such an image carries an
+# app descriptor, and the step that writes it imports Tools/scripts/uploader.py.
+if ! python3 -c "import em, serial" >/dev/null 2>&1; then
     say "installing waf's Python packages in a virtualenv"
     python3 -m venv "$HOME/ap-venv" || fail "could not create the virtualenv"
     "$HOME/ap-venv/bin/python" -m pip install --quiet --upgrade pip ||
         fail "could not upgrade pip in the virtualenv"
     "$HOME/ap-venv/bin/python" -m pip install --quiet \
-        "empy==3.3.4" pymavlink future lxml pexpect intelhex ||
+        "empy==3.3.4" pymavlink pyserial future lxml pexpect intelhex ||
         fail "could not install waf's Python packages"
     export PATH="$HOME/ap-venv/bin:$PATH"
 fi
-python3 -c "import em, pymavlink" >/dev/null 2>&1 ||
-    fail "empy (module em) and pymavlink are still not importable by $(command -v python3)"
+python3 -c "import em, pymavlink, serial" >/dev/null 2>&1 ||
+    fail "empy (module em), pymavlink and pyserial are still not importable by $(command -v python3)"
 
 say "checking out submodules"
 git submodule update --init --recursive --jobs 4 >&2 || fail "submodule checkout failed"
