@@ -29,9 +29,13 @@
 >
 > ### Getting the image
 >
-> The *ODID-DEV build* workflow in the Actions tab builds it on every push to this branch. The
-> image is a download on the run and is kept for 90 days; it is never attached to a release.
-> Re-run the workflow to build an older one again. To build locally on Linux:
+> Each release has a matching pre-release on the Releases page, tagged `odid-dev-v<version>` and
+> titled "ODID-DEV (development build, not for normal flight)". It carries this build only. It
+> is marked as a pre-release so that it is never the "latest" release and is not offered to an
+> aircraft as an update.
+>
+> The *ODID-DEV build* workflow in the Actions tab makes it on every push to this branch; a
+> later push for the same version replaces it. To build locally on Linux:
 > `bash scripts/build-odid-dev.sh`.
 >
 > Remote ID stays off until it is set up: `DID_ENABLE 1`, `DID_MAVPORT` set to the serial port

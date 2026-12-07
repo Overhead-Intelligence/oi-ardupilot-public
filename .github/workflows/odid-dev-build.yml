@@ -1,9 +1,19 @@
 name: ODID-DEV build
 
 # Builds the CubeOrangePlus-ODID-DEV image whenever the odid-unlocked branch
-# moves, and keeps it as a download on the run. It is never attached to a
-# release: this is the Remote ID development build, for bench testing only
+# moves, keeps it as a download on the run, and publishes it as a PRE-RELEASE
+# tagged odid-dev-v<VERSION>, one per release this branch has been brought up
+# to. This is the Remote ID development build, for bench testing only
 # (README.md, "This branch: Remote ID development build").
+#
+# Why a pre-release, and why that tag:
+#   - It is never "latest", and anything that offers firmware from this
+#     repository's releases is expected to skip pre-releases, so the
+#     development build is not offered to an aircraft as an update.
+#   - Tags of the form vX.Y.Z belong to the release buttons. odid-dev-v<VERSION>
+#     is outside that form on purpose and is made only by this workflow.
+#   - A later push for the same version replaces the pre-release and its tag,
+#     so the tag always names the commit the image was built from.
 #
 # This file exists only on the odid-unlocked branch, so it only ever runs
 # there.
@@ -14,7 +24,7 @@ on:
       - odid-unlocked
 
 permissions:
-  contents: read
+  contents: write   # create the pre-release and its tag
 
 concurrency:
   group: odid-dev-build-${{ github.ref }}
@@ -51,3 +61,27 @@ jobs:
           path: odid-dev-build/
           if-no-files-found: error
           retention-days: 90
+
+      - name: Publish the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="$(tr -d '[:space:]' < VERSION)"
+          tag="odid-dev-v${ver}"
+          {
+            echo '**Development build. Not a release. Not for normal flight.**'
+            echo
+            echo "ArduPlane for the Cube Orange+ with Remote ID compiled in and nothing locked, built from the odid-unlocked branch at the level of release v${ver}. It loads on a stock board like any other firmware. An aircraft that has to comply with Remote ID rules flies the locked release build, CubeOrangePlus-ODID-L, from a normal release."
+            echo
+            echo '```'
+            cat odid-dev-build/NOT-FOR-FLIGHT.txt
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release delete "$tag" --yes --cleanup-tag
+          fi
+          gh release create "$tag" odid-dev-build/* \
+            --target "$GITHUB_SHA" \
+            --title "v${ver} ODID-DEV (development build, not for normal flight)" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            --prerelease --latest=false
