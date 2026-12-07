@@ -4193,6 +4193,9 @@ void GCS_MAVLINK::handle_vision_speed_estimate(const mavlink_message_t &msg)
 */
 void GCS_MAVLINK::handle_global_position_sensor(const mavlink_message_t &msg)
 {
+    if (!gcs().estimate_source_allowed(msg.sysid, msg.compid, msg.msgid)) {
+        return;
+    }
     mavlink_global_position_sensor_t m;
     mavlink_msg_global_position_sensor_decode(&msg, &m);
     if (m.flags & GLOBAL_POSITION_FLAGS::GLOBAL_POSITION_UNHEALTHY) {
@@ -5838,10 +5841,16 @@ MAV_RESULT GCS_MAVLINK::handle_command_int_packet(const mavlink_command_int_t &p
 
 #if AP_AHRS_POSITION_RESET_ENABLED
     case MAV_CMD_EXTERNAL_POSITION_ESTIMATE:
+        if (!gcs().estimate_source_allowed(msg.sysid, msg.compid, packet.command)) {
+            return MAV_RESULT_DENIED;
+        }
         return handle_command_int_external_position_estimate(packet);
 #endif
 #if AP_AHRS_EXTERNAL_WIND_ESTIMATE_ENABLED
     case MAV_CMD_EXTERNAL_WIND_ESTIMATE:
+        if (!gcs().estimate_source_allowed(msg.sysid, msg.compid, packet.command)) {
+            return MAV_RESULT_DENIED;
+        }
         return handle_command_int_external_wind_estimate(packet);
 #endif
 #if AP_ARMING_ENABLED
