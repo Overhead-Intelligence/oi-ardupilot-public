@@ -1,5 +1,52 @@
 # ArduPilot Project
 
+> ## This branch: Remote ID development build
+>
+> **`odid-unlocked` is for development and bench testing only. Firmware built from it is not a
+> release and is not meant to be flown normally.**
+>
+> It builds one image, `CubeOrangePlus-ODID-DEV`: ArduPlane for the ordinary Cube Orange+ with
+> Remote ID (OpenDroneID) compiled in and **nothing locked**. It keeps the stock board id and
+> bootloader, every `DID_` parameter can be changed, and any other firmware can be loaded over
+> it. That is what makes it useful for developing against a Remote ID module, and it is also why
+> it must not be used as an aircraft's Remote ID: a build whose Remote ID can be switched off
+> does not meet the tamper-resistance that Remote ID rules require.
+>
+> | Build | Where it comes from | Use |
+> |---|---|---|
+> | `CubeOrangePlus` | Every release | Normal flight, no Remote ID in the firmware |
+> | `CubeOrangePlus-ODID-L` | Every release | Normal flight with Remote ID: locked, needs the ODID bootloader |
+> | `CubeOrangePlus-ODID-DEV` | This branch only | Development and bench testing. **Not for normal flight** |
+>
+> **An aircraft that has to comply with Remote ID rules flies the locked release build,
+> `CubeOrangePlus-ODID-L`.** Fly this build only where an unlocked Remote ID system is allowed
+> and the person responsible for the flight has decided so.
+>
+> How to tell them apart on an aircraft: this build names itself `OI-<version>-ODID-DEV` in the
+> ground station's banner and in the dataflash log, and its file is
+> `arduplane-CubeOrangePlus-ODID-DEV-v<version>-<commit>.apj`, shipped with a
+> `NOT-FOR-FLIGHT.txt` beside it.
+>
+> ### Getting the image
+>
+> The *ODID-DEV build* workflow in the Actions tab builds it on every push to this branch. The
+> image is a download on the run and is kept for 90 days; it is never attached to a release.
+> Re-run the workflow to build an older one again. To build locally on Linux:
+> `bash scripts/build-odid-dev.sh`.
+>
+> Remote ID stays off until it is set up: `DID_ENABLE 1`, `DID_MAVPORT` set to the serial port
+> the module is on (or `DID_CANDRIVER` for a DroneCAN module), then a reboot. Leave bit 2 of
+> `DID_OPTIONS` (value 4) clear: it writes the aircraft's serial number into the board
+> permanently.
+>
+> ### How this branch is kept
+>
+> It is the newest release plus the files that make this build
+> (`scripts/build-odid-dev.sh`, `.github/workflows/odid-dev-build.yml` and this notice). After
+> each release, a pull request merges `main` into it; it is never rebased or force-pushed, and
+> nothing else lands here. Firmware changes go to `development` like any other and arrive here
+> with the next release. Nothing from this branch is merged anywhere.
+
 [![Discord](https://img.shields.io/discord/674039678562861068.svg)](https://ardupilot.org/discord)
 
 [![Test Copter](https://github.com/ArduPilot/ardupilot/workflows/test%20copter/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_copter.yml) [![Test Plane](https://github.com/ArduPilot/ardupilot/workflows/test%20plane/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_plane.yml) [![Test Rover](https://github.com/ArduPilot/ardupilot/workflows/test%20rover/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_rover.yml) [![Test Sub](https://github.com/ArduPilot/ardupilot/workflows/test%20sub/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_sub.yml) [![Test Tracker](https://github.com/ArduPilot/ardupilot/workflows/test%20tracker/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_tracker.yml)

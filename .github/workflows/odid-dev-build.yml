@@ -1,0 +1,53 @@
+name: ODID-DEV build
+
+# Builds the CubeOrangePlus-ODID-DEV image whenever the odid-unlocked branch
+# moves, and keeps it as a download on the run. It is never attached to a
+# release: this is the Remote ID development build, for bench testing only
+# (README.md, "This branch: Remote ID development build").
+#
+# This file exists only on the odid-unlocked branch, so it only ever runs
+# there.
+
+on:
+  push:
+    branches:
+      - odid-unlocked
+
+permissions:
+  contents: read
+
+concurrency:
+  group: odid-dev-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: CubeOrangePlus-ODID-DEV
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # Submodules are checked out, at full depth, by the build script.
+      - uses: actions/checkout@v6
+
+      - name: Build
+        run: bash scripts/build-odid-dev.sh
+
+      - name: Summary
+        run: |
+          {
+            echo '### CubeOrangePlus-ODID-DEV: development build, not for normal flight'
+            echo
+            echo '```'
+            cat odid-dev-build/NOT-FOR-FLIGHT.txt
+            echo
+            cat odid-dev-build/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the image
+        uses: actions/upload-artifact@v6
+        with:
+          name: arduplane-CubeOrangePlus-ODID-DEV-${{ github.sha }}
+          path: odid-dev-build/
+          if-no-files-found: error
+          retention-days: 90
