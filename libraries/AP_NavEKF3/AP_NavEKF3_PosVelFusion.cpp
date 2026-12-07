@@ -279,6 +279,11 @@ bool NavEKF3_core::setLatLng(const Location &loc, float posAccuracy, uint32_t ti
 
                 lastSetlatLngPassTime_ms = imuSampleTime_ms;
                 lastResetlatLngTime_ms = imuSampleTime_ms;
+
+                // the position has been reset, so clear a position timeout as ResetPosition() does.
+                // Left set, it would let the next estimate bypass the innovation check and reset
+                // the position again instead of being fused.
+                posTimeout = false;
             }
         } else {
             if (frontend->option_is_enabled(NavEKF3::Option::SetLatLngOffset)) {
@@ -1060,17 +1065,27 @@ void NavEKF3_core::FuseVelPosNED()
             if (posCheckPassed || posTimeout || badIMUdata) {
                 // if timed out or outside the specified uncertainty radius, reset to the external sensor
                 // if velocity drift is being constrained, dont reset until gps passes quality checks
-                const bool posVarianceIsTooLarge = (frontend->_gpsGlitchRadiusMax > 0) && (P[8][8] + P[7][7]) > sq(ftype(frontend->_gpsGlitchRadiusMax));
+                bool posVarianceIsTooLarge = (frontend->_gpsGlitchRadiusMax > 0) && (P[8][8] + P[7][7]) > sq(ftype(frontend->_gpsGlitchRadiusMax));
+#if EK3_FEATURE_EXTERNAL_POSITION_FUSION
+                if (setLatLngDataToFuse) {
+                    // setLatLng data can be less accurate than EK3_GLITCH_RAD, which leaves a position
+                    // variance larger than the glitch radius after every setLatLng reset. Fuse the data
+                    // instead of resetting to it again; setLatLng() resets to it when it has not been
+                    // used for 5 seconds.
+                    posVarianceIsTooLarge = false;
+                }
+#endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
                 if ((posTimeout || posVarianceIsTooLarge) && (!velAiding || gpsGoodToAlign)) {
                     resetDataSource posResetSource = resetDataSource::DEFAULT;
-                    resetDataSource velResetSource = resetDataSource::DEFAULT;
+                    bool resetVelocity = velTimeout;
 #if EK3_FEATURE_EXTERNAL_POSITION_FUSION
                     if (setLatLngDataToFuse) {
                         // GPS is not being used while setLatLng data is fused, and may not be a selected
-                        // source, so reset to the setLatLng data instead. It has no velocity, so a velocity
-                        // reset zeroes the velocity with a large variance.
+                        // source, so reset to the setLatLng data instead. It has no velocity, so keep the
+                        // velocity states: zeroing them in flight lets airspeed fusion settle on a velocity
+                        // pointing downwind, away from the direction of flight.
                         posResetSource = resetDataSource::SETLATLNG;
-                        velResetSource = resetDataSource::SETLATLNG;
+                        resetVelocity = false;
                     }
 #endif // EK3_FEATURE_EXTERNAL_POSITION_FUSION
 
@@ -1080,17 +1095,20 @@ void NavEKF3_core::FuseVelPosNED()
                     // Don't fuse the same data we have used to reset states.
                     fusePosData = false;
 
-                    // Reset the position variances and corresponding covariances to a value that will pass the checks
-                    zeroStatesVarCov(7, 8);
-                    Pmut[7][7] = sq(ftype(0.5f*frontend->_gpsGlitchRadiusMax));
-                    Pmut[8][8] = P[7][7];
+                    // Reset the position variances and corresponding covariances to a value that will pass the checks.
+                    // A reset to setLatLng data keeps the variance of the data set by ResetPosition().
+                    if (posResetSource != resetDataSource::SETLATLNG) {
+                        zeroStatesVarCov(7, 8);
+                        Pmut[7][7] = sq(ftype(0.5f*frontend->_gpsGlitchRadiusMax));
+                        Pmut[8][8] = P[7][7];
+                    }
 
                     // Reset the normalised innovation to avoid failing the bad fusion tests
                     posTestRatio = 0.0f;
 
                     // Reset velocity if it has timed out
-                    if (velTimeout) {
-                        ResetVelocity(velResetSource);
+                    if (resetVelocity) {
+                        ResetVelocity(resetDataSource::DEFAULT);
 
                         // Don't fuse the same data we have used to reset states.
                         fuseVelData = false;
