@@ -27,8 +27,9 @@
 # What it does: checks that the tag, VERSION and the checkout agree; installs
 # the Arm toolchain ArduPilot pins and the Python packages waf needs; builds
 # ArduPlane for each board in BOARDS from this commit, stamped with
-# AP_CUSTOM_FIRMWARE_STRING; and prints the images, a manifest and a checksum
-# file.
+# AP_CUSTOM_FIRMWARE_STRING; checks that each image carries its board's id and
+# that the locked build's bootloader is the pinned one; and prints the images,
+# a manifest and a checksum file.
 #
 # The firmware reports both identities without either being written twice here:
 # AP_CUSTOM_FIRMWARE_STRING replaces the firmware string and ArduPilot keeps the
@@ -42,11 +43,52 @@
 
 set -euo pipefail
 
-# Boards to build. Adding one is a one-word change; each produces its own
-# images and its own lines in the manifest.
-BOARDS=(CubeOrangePlus)
+# Boards to build. Each produces its own images and its own lines in the
+# manifest. A new board also needs a line in board_id_for below.
+#
+#   CubeOrangePlus       the open build: any firmware can be loaded over it
+#   CubeOrangePlus-ODID  the locked Remote ID build: its own board id, Remote ID
+#                        compiled in and the DID_ENABLE / DID_OPTIONS parameters
+#                        read-only. It only loads on a board that already
+#                        carries the ODID bootloader.
+BOARDS=(CubeOrangePlus CubeOrangePlus-ODID)
 VEHICLE_TARGET="plane"
 VEHICLE_BIN="arduplane"
+
+# The board id each build must carry (Tools/AP_Bootloader/board_types.txt). It
+# is written here as well so that the check below does not read its expected
+# value from the same hwdef it is checking.
+board_id_for() {
+    case "$1" in
+        CubeOrangePlus)      echo 1063 ;;
+        CubeOrangePlus-ODID) echo 11063 ;;
+        *) fail "no board id listed for $1 in board_id_for" ;;
+    esac
+}
+
+# A locked board's bootloader refuses any image built for another board id.
+is_locked() { [[ "$1" == *-ODID ]]; }
+
+# The name a board's release files carry: the board name, with -L on the locked
+# build so that nobody reads it as the board's ordinary firmware. Both names
+# contain "CubeOrangePlus", so anything that picks an image for a board must
+# match the whole name, not look for the board name inside it.
+asset_stem() {
+    case "$1" in
+        CubeOrangePlus-ODID) echo "CubeOrangePlus-ODID-L" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+# The bootloader the locked build embeds, and the one a board must carry before
+# the locked image is loaded on it. Pinned by content because the firmware can
+# rewrite a board's bootloader from this file ("update bootloader" in a ground
+# station): the copy upstream ships for this board reports the open board's id
+# (ArduPilot/ardupilot pull request 33897), and a board rewritten with that one
+# no longer boots the locked image. A rebase onto a newer upstream release must
+# not change this file without this line changing with it.
+ODID_BL="Tools/bootloaders/CubeOrangePlus-ODID_bl.bin"
+ODID_BL_SHA256="4ceada796511223c1fae38a61b09f9a7c2c05fa2b189fbfd15083c934347ce8a"
 
 # The Arm toolchain ArduPilot pins
 # (Tools/environment_install/install-prereqs-ubuntu.sh).
@@ -86,6 +128,13 @@ AP_BASE="$(sed -n 's/^#define THISFIRMWARE "\(.*\)"$/\1/p' ArduPlane/version.h)"
 FWSTR="OI-${VER}"
 say "building $TAG ($FWSTR) on $AP_BASE at ${head_commit:0:8}"
 
+# Checked before the toolchain is installed: a wrong bootloader is a reason to
+# stop, and there is no point building for half an hour first.
+[ -s "$ODID_BL" ] || fail "$ODID_BL is missing"
+bl_sha="$(sha256sum "$ODID_BL" | cut -d' ' -f1)"
+[ "$bl_sha" = "$ODID_BL_SHA256" ] ||
+    fail "$ODID_BL is not the pinned bootloader (sha256 $bl_sha, expected $ODID_BL_SHA256)"
+
 # ---------------------------------------------------------------- toolchain
 
 if ! command -v arm-none-eabi-gcc >/dev/null 2>&1; then
@@ -108,18 +157,20 @@ say "arm-none-eabi-gcc $ARM_VER"
 # The import name is "em", not "empy": the empy distribution provides a module
 # called em, which is what waf imports. Testing for "import empy" looks right,
 # always fails, and makes a correct install read as a broken one.
-if ! python3 -c "import em" >/dev/null 2>&1; then
+# pyserial is needed by a build with Remote ID in it: such an image carries an
+# app descriptor, and the step that writes it imports Tools/scripts/uploader.py.
+if ! python3 -c "import em, serial" >/dev/null 2>&1; then
     say "installing waf's Python packages in a virtualenv"
     python3 -m venv "$HOME/ap-venv" || fail "could not create the virtualenv"
     "$HOME/ap-venv/bin/python" -m pip install --quiet --upgrade pip ||
         fail "could not upgrade pip in the virtualenv"
     "$HOME/ap-venv/bin/python" -m pip install --quiet \
-        "empy==3.3.4" pymavlink future lxml pexpect intelhex ||
+        "empy==3.3.4" pymavlink pyserial future lxml pexpect intelhex ||
         fail "could not install waf's Python packages"
     export PATH="$HOME/ap-venv/bin:$PATH"
 fi
-python3 -c "import em, pymavlink" >/dev/null 2>&1 ||
-    fail "empy (module em) and pymavlink are still not importable by $(command -v python3)"
+python3 -c "import em, pymavlink, serial" >/dev/null 2>&1 ||
+    fail "empy (module em), pymavlink and pyserial are still not importable by $(command -v python3)"
 
 # Full (not shallow) submodules: a shallow fetch cannot always reach the exact
 # commit a submodule is pinned to, and a release build is the wrong place to
@@ -155,10 +206,30 @@ for BOARD in "${BOARDS[@]}"; do
     ./waf "$VEHICLE_TARGET" >&2 || fail "waf $VEHICLE_TARGET failed for $BOARD"
 
     bindir="build/$BOARD/bin"
-    base="${VEHICLE_BIN}-${BOARD}-${TAG}"
-    for src_dst in "${VEHICLE_BIN}.apj:${base}.apj" \
-                   "${VEHICLE_BIN}.bin:${base}.bin" \
-                   "${VEHICLE_BIN}_with_bl.hex:${base}_with_bl.hex"; do
+    base="${VEHICLE_BIN}-$(asset_stem "$BOARD")-${TAG}"
+
+    # The board id in the image is what a bootloader checks. An image carrying
+    # the wrong one either cannot be loaded or loads on the wrong kind of board.
+    [ -s "$bindir/${VEHICLE_BIN}.apj" ] ||
+        fail "$bindir/${VEHICLE_BIN}.apj is missing or empty after a successful build"
+    want_id="$(board_id_for "$BOARD")"
+    got_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["board_id"])' \
+        "$bindir/${VEHICLE_BIN}.apj")" || fail "could not read board_id from the $BOARD image"
+    [ "$got_id" = "$want_id" ] ||
+        fail "the $BOARD image carries board id $got_id, expected $want_id"
+
+    # The locked build ships as the .apj alone. An image with a bootloader,
+    # written over DFU, would turn any board into a locked one without checking
+    # what it is; the bootloader goes on separately, one identified board at a
+    # time.
+    if is_locked "$BOARD"; then
+        files=("${VEHICLE_BIN}.apj:${base}.apj")
+    else
+        files=("${VEHICLE_BIN}.apj:${base}.apj" \
+               "${VEHICLE_BIN}.bin:${base}.bin" \
+               "${VEHICLE_BIN}_with_bl.hex:${base}_with_bl.hex")
+    fi
+    for src_dst in "${files[@]}"; do
         src="$bindir/${src_dst%%:*}"
         dst="$OUT/${src_dst##*:}"
         [ -s "$src" ] || fail "$src is missing or empty after a successful build"
@@ -168,13 +239,22 @@ for BOARD in "${BOARDS[@]}"; do
     flash="$(wc -c < "$bindir/${VEHICLE_BIN}.bin" | tr -d ' ')"
     {
         echo "$BOARD"
+        echo "  board id:               $got_id"
         echo "  flash (${VEHICLE_BIN}.bin):  $flash bytes"
-        echo "  ${base}.apj            flash from a ground station"
-        echo "  ${base}.bin            raw image"
-        echo "  ${base}_with_bl.hex    image with bootloader, for a bare board over DFU"
+        if is_locked "$BOARD"; then
+            echo "  ${base}.apj            locked Remote ID build: loads only on a board"
+            echo "                          that carries the ODID bootloader, and such a"
+            echo "                          board accepts no other build"
+            echo "  bootloader sha256:      $ODID_BL_SHA256"
+            echo "                          ($ODID_BL at this commit)"
+        else
+            echo "  ${base}.apj            flash from a ground station"
+            echo "  ${base}.bin            raw image"
+            echo "  ${base}_with_bl.hex    image with bootloader, for a bare board over DFU"
+        fi
         echo
     } >> "$MANIFEST"
-    say "$BOARD built, $flash bytes of flash"
+    say "$BOARD built, board id $got_id, $flash bytes of flash"
 done
 
 # ---------------------------------------------------------------- output
