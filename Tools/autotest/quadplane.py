@@ -9,6 +9,7 @@ import os
 import numpy
 import math
 import copy
+import re
 
 from pymavlink import mavutil
 from pymavlink.rotmat import Vector3
@@ -985,6 +986,121 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         if max(fts) > 0:
             raise NotAchievedException("forward throttle scaler up to %.2f below the rangefinder minimum in the takeoff" %
                                        max(fts))
+
+        self.context_pop()
+        self.reboot_sitl()
+
+    def TerrainOffsetFixed(self):
+        '''TERRAIN_OPTIONS bit 3 applies TERRAIN_OFS_FIX at arming; the arming sample is always reported and logged'''
+        # The GPS reads 12m high and the EKF takes its height from the
+        # GPS, so the sample at arming (altitude at arming minus the
+        # terrain height there) is about 12m.  Applied as the reference
+        # offset, it would carry that one GPS reading into the whole
+        # flight.  A fixed offset for the site replaces it.
+        self.context_push()
+        self.install_terrain_handlers_context()
+        self.set_parameters({
+            "TERRAIN_ENABLE": 1,
+            "TERRAIN_OFS_MAX": 15,
+            "EK3_SRC1_POSZ": 3,  # GPS height
+            "SIM_GPS1_ALT_OFS": 12,
+        })
+        self.reboot_sitl()
+
+        info_re = r"Terrain: offset (-?[0-9.]+)m, arming sample (-?[0-9.]+)m"
+
+        def arm_and_check(name, want_offset, want_warning, want_fixed, want_sample=None):
+            '''arm on the ground and check the reported, logged and applied offset and sample'''
+            self.progress("%s" % name)
+            self.change_mode('QLOITER')
+            self.wait_ready_to_arm()
+            self.context_collect('STATUSTEXT')
+            self.context_clear_collection('STATUSTEXT')
+            # the TOFS record is written at arming, so take the time first
+            t_arm = self.get_sim_time()
+            self.arm_vehicle()
+            m = self.wait_statustext(info_re, regex=True, check_context=True, timeout=30)
+            match = re.match(info_re, m.text)
+            offset = float(match.group(1))
+            sample = float(match.group(2))
+            self.delay_sim_time(3, reason="terrain data logged with the new offset")
+            warnings = [x.text for x in self.context_collection('STATUSTEXT')
+                        if x.text.startswith("Terrain: arming sample")]
+            self.disarm_vehicle(force=True)
+
+            if want_offset is None:
+                # the offset measured at arming is the sample itself
+                want_offset = sample
+            failures = []
+            if abs(offset - want_offset) > 0.1:
+                failures.append("reported offset %.1f, want %.1f" % (offset, want_offset))
+            if want_sample is not None and abs(sample - want_sample) > 1:
+                failures.append("reported sample %.1f, want about %.1f" % (sample, want_sample))
+            if want_warning and len(warnings) == 0:
+                failures.append("no arming sample warning")
+            if not want_warning and len(warnings) != 0:
+                failures.append("unexpected warning: %s" % warnings[0])
+
+            # the TOFS record for this arming, and the offset the
+            # terrain data was corrected with after it
+            tofs = None
+            rofs = []
+            dfreader = self.dfreader_for_current_onboard_log()
+            while True:
+                r = dfreader.recv_match(type=['TOFS', 'TERR'])
+                if r is None:
+                    break
+                if r.TimeUS * 1.0e-6 < t_arm:
+                    continue
+                if r.get_type() == 'TOFS':
+                    tofs = r
+                    rofs = []
+                else:
+                    rofs.append(r.ROfs)
+            if tofs is None:
+                failures.append("no TOFS record")
+            else:
+                self.progress("%s: TOFS at %.2fs, arm sent at %.2fs" % (name, tofs.TimeUS * 1.0e-6, t_arm))
+                if abs(tofs.Smp - sample) > 0.1 or abs(tofs.Ofs - offset) > 0.1 or tofs.Fix != int(want_fixed):
+                    failures.append("TOFS Smp=%.1f Ofs=%.1f Fix=%u, reported sample %.1f offset %.1f fixed %u" %
+                                    (tofs.Smp, tofs.Ofs, tofs.Fix, sample, offset, int(want_fixed)))
+            if len(rofs) == 0:
+                failures.append("no TERR records after TOFS")
+            elif abs(rofs[-1] - want_offset) > 0.1:
+                failures.append("TERR.ROfs %.1f, want %.1f" % (rofs[-1], want_offset))
+
+            for f in failures:
+                self.progress("%s: %s" % (name, f))
+            if len(failures):
+                raise NotAchievedException("%s: %s" % (name, failures[0]))
+            return sample
+
+        self.start_subtest("Offset measured at arming, as before")
+        sample = arm_and_check("measured", want_offset=None, want_warning=False, want_fixed=False)
+        if sample < 9 or sample > 15:
+            raise NotAchievedException("arming sample %.1f, want about 12" % sample)
+
+        self.start_subtest("Fixed offset 7m away from the sample: applied, with a warning")
+        self.set_parameters({
+            "TERRAIN_OPTIONS": 8,
+            "TERRAIN_OFS_FIX": round(sample) - 7,
+        })
+        arm_and_check("fixed, far", want_offset=round(sample) - 7, want_warning=True, want_fixed=True, want_sample=sample)
+
+        self.start_subtest("Fixed offset 2m away from the sample: applied, no warning")
+        self.set_parameter("TERRAIN_OFS_FIX", round(sample) - 2)
+        arm_and_check("fixed, near", want_offset=round(sample) - 2, want_warning=False, want_fixed=True, want_sample=sample)
+
+        self.start_subtest("Fixed offset limited by TERRAIN_OFS_MAX")
+        self.set_parameter("TERRAIN_OFS_FIX", 20)
+        arm_and_check("fixed, clamped", want_offset=15, want_warning=False, want_fixed=True, want_sample=sample)
+
+        self.start_subtest("No offset: the sample is still reported and logged, with a warning")
+        self.set_parameters({
+            "TERRAIN_OPTIONS": 0,
+            "TERRAIN_OFS_MAX": 0,
+        })
+        arm_and_check("no offset", want_offset=0, want_warning=True, want_fixed=False, want_sample=sample)
 
         self.context_pop()
         self.reboot_sitl()
@@ -3700,5 +3816,6 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.FenceRelativeToTerrainMinAlt,
             self.TECSThrSpikeOnModeChange,
             self.RangefinderLowOnGround,
+            self.TerrainOffsetFixed,
         ])
         return ret
