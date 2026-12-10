@@ -69,13 +69,17 @@ board_id_for() {
 # A locked board's bootloader refuses any image built for another board id.
 is_locked() { [[ "$1" == *-ODID ]]; }
 
-# The name a board's release files carry: the board name, with -L on the locked
-# build so that nobody reads it as the board's ordinary firmware. Both names
-# contain "CubeOrangePlus", so anything that picks an image for a board must
-# match the whole name, not look for the board name inside it.
+# The name a board's release files carry. The open build's is the board name.
+# The locked build's leads with ODID-L, so that nobody reads it as the board's
+# ordinary firmware and so that it lists after the open build's: GitHub lists a
+# release's files by name, and a tool that takes the first .apj whose name
+# contains "CubeOrangePlus" then still gets the open image. Such a tool should
+# match the whole name all the same; the order only keeps one that does not
+# from offering the locked image to an open board. The output section below
+# fails the release if the order is ever lost.
 asset_stem() {
     case "$1" in
-        CubeOrangePlus-ODID) echo "CubeOrangePlus-ODID-L" ;;
+        CubeOrangePlus-ODID) echo "ODID-L-CubeOrangePlus" ;;
         *) echo "$1" ;;
     esac
 }
@@ -260,6 +264,15 @@ done
 # ---------------------------------------------------------------- output
 
 cd "$OUT"
+
+# The open image must list first among the .apj files that carry the board name
+# (see asset_stem). GitHub sorts a release's files by name without regard to
+# case, which is what sort -f does here.
+open_apj="${VEHICLE_BIN}-$(asset_stem CubeOrangePlus)-${TAG}.apj"
+first_apj="$(ls -1 -- *.apj | grep -i 'CubeOrangePlus' | LC_ALL=C sort -f | head -n 1)" || true
+[ "$first_apj" = "$open_apj" ] ||
+    fail "$first_apj would list before $open_apj, so a tool that takes the first match would offer it to an open board (see asset_stem)"
+
 sha256sum ./*.apj ./*.bin ./*_with_bl.hex build-manifest.txt | sed 's| \./| |' > SHA256SUMS.txt
 
 for f in *; do
