@@ -8256,6 +8256,147 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             other_prearm_failures_fatal=False,
         )
 
+    def GPSArmingPrimaryOnly(self):
+        '''with GPS_AUTO_SWITCH 0 only the primary GPS must pass the GPS arming checks'''
+        # GPS 1 is the simulated serial GPS.  GPS 2 is a companion GPS
+        # over MAVLink giving the simulator's position 80m to the north,
+        # and is the primary
+        self.context_push()
+        self.set_parameters({
+            "GPS2_TYPE": 14,  # MAV
+            "GPS_AUTO_SWITCH": 0,  # use primary
+            "GPS_PRIMARY": 1,  # GPS 2
+        })
+        self.reboot_sitl()
+        self.context_set_message_rate_hz(mavutil.mavlink.MAVLINK_MSG_ID_SIM_STATE, 10)
+
+        class GPSInputFeeder(vehicle_test_suite.TestSuite.MessageHook):
+            '''send GPS 2 as GPS_INPUT for each SIM_STATE, north_m north of the truth'''
+            def __init__(self, suite, north_m):
+                super().__init__(suite)
+                self.north_m = north_m
+                self.fix_type = 3
+                self.count = 0
+
+            def progress_prefix(self):
+                return "GPS2IN: "
+
+            def process(self, mav, m):
+                if m.get_type() != 'SIM_STATE':
+                    return
+                self.count += 1
+                now_s = self.suite.get_sim_time_cached()
+                mav.mav.gps_input_send(
+                    int(now_s * 1e6),   # time_usec
+                    1,                  # gps_id: GPS 2
+                    0,                  # ignore_flags: every field is valid
+                    int(now_s * 1000) % (7 * 86400 * 1000),  # time_week_ms
+                    2345,               # time_week
+                    self.fix_type,
+                    m.lat_int + int(self.north_m / 111319.5 * 1e7),
+                    m.lon_int,
+                    m.alt,
+                    1.0,                # hdop
+                    1.5,                # vdop
+                    m.vn, m.ve, m.vd,   # NED velocity, m/s
+                    0.2,                # speed_accuracy, m/s
+                    0.5,                # horiz_accuracy, m
+                    0.8,                # vert_accuracy, m
+                    15,                 # satellites_visible
+                    0,                  # yaw: not provided
+                )
+
+        feeder = GPSInputFeeder(self, north_m=80)
+        self.install_message_hook_context(feeder)
+        self.context_collect('STATUSTEXT')
+
+        def arms_with_warning(warning):
+            if warning is not None:
+                self.context_clear_collection('STATUSTEXT')
+                self.send_mavlink_run_prearms_command()
+                self.wait_statustext(warning, check_context=True)
+            self.wait_ready_to_arm()
+            self.arm_vehicle()
+            self.disarm_vehicle()
+
+        self.start_subtest("GPS 2 primary, 80m from GPS 1: arms")
+        arms_with_warning(None)
+
+        self.start_subtest("GPS 1 without a fix: arms, with a warning")
+        self.set_parameter("SIM_GPS1_FIXTYPE", 1)  # no fix
+        self.delay_sim_time(5, reason="GPS 1 to lose its fix")
+        arms_with_warning("GPS 1: Bad fix (unused: GPS_AUTO_SWITCH 0)")
+        self.set_parameter("SIM_GPS1_FIXTYPE", 6)
+
+        self.start_subtest("GPS 1 jammed: arms")
+        self.set_parameter("SIM_GPS1_JAM", 1)
+        self.delay_sim_time(10, reason="GPS 1 jamming")
+        arms_with_warning(None)
+        self.set_parameter("SIM_GPS1_JAM", 0)
+
+        self.start_subtest("GPS 1 at 1Hz is not healthy: arms, with a warning")
+        self.set_parameter("SIM_GPS1_HZ", 1)
+        self.delay_sim_time(10, reason="GPS 1 rate to drop")
+        arms_with_warning("GPS 1: not healthy (unused: GPS_AUTO_SWITCH 0)")
+        self.set_parameter("SIM_GPS1_HZ", 5)
+
+        self.start_subtest("GPS_AUTO_SWITCH 1: GPS 1 without a fix refuses")
+        self.set_parameters({
+            "GPS_AUTO_SWITCH": 1,  # use best
+            "SIM_GPS1_FIXTYPE": 1,  # no fix
+        })
+        self.assert_prearm_failure("PreArm: GPS 1: Bad fix", other_prearm_failures_fatal=False, timeout=30)
+
+        self.start_subtest("GPS_AUTO_SWITCH 1: GPS 1 80m from GPS 2 refuses")
+        # a 3D fix and fewer satellites than GPS 2 keep GPS 2 the best
+        self.set_parameter("SIM_GPS1_FIXTYPE", 3)
+        self.assert_prearm_failure("PreArm: GPS positions differ", other_prearm_failures_fatal=False, timeout=30)
+
+        self.start_subtest("EK3_AFFINITY gives EKF3 cores their own GPS: refuses")
+        self.set_parameters({
+            "GPS_AUTO_SWITCH": 0,
+            "EK3_AFFINITY": 1,  # GPS
+        })
+        self.assert_prearm_failure("PreArm: GPS positions differ", other_prearm_failures_fatal=False, timeout=30)
+        self.set_parameter("EK3_AFFINITY", 0)
+        self.set_parameter("SIM_GPS1_FIXTYPE", 6)
+        self.wait_ready_to_arm()
+
+        self.start_subtest("primary GPS 2 without a fix refuses")
+        feeder.fix_type = 1
+        self.assert_prearm_failure("PreArm: GPS 2: Bad fix", other_prearm_failures_fatal=False, timeout=30)
+        feeder.fix_type = 3
+        self.wait_ready_to_arm()
+
+        self.start_subtest("GPS 1 made primary at run time without a fix refuses")
+        self.set_parameter("SIM_GPS1_FIXTYPE", 1)
+        self.delay_sim_time(5, reason="GPS 1 to lose its fix")
+        self.set_parameter("GPS_PRIMARY", 0)
+        self.assert_prearm_failure("PreArm: GPS 1: Bad fix", other_prearm_failures_fatal=False, timeout=30)
+        self.set_parameter("GPS_PRIMARY", 1)
+        arms_with_warning("GPS 1: Bad fix (unused: GPS_AUTO_SWITCH 0)")
+
+        if feeder.count == 0:
+            raise NotAchievedException("Never sent any GPS_INPUT messages")
+
+        self.context_pop()
+        self.reboot_sitl()
+
+    def GPSArmingPrimaryOnlyMovingBaseline(self):
+        '''with GPS_AUTO_SWITCH 0 the rover giving a moving baseline primary its yaw must pass the GPS arming checks'''
+        self.context_push()
+        self.load_default_params_file("copter-gps-for-yaw.parm")
+        self.set_parameters({
+            "GPS_AUTO_SWITCH": 0,  # use primary
+            "GPS_PRIMARY": 0,  # GPS 1, the moving baseline base
+        })
+        self.reboot_sitl()
+        self.wait_ready_to_arm()
+        self.set_parameter("SIM_GPS2_FIXTYPE", 1)  # the rover loses its fix
+        self.assert_prearm_failure("PreArm: GPS 2: Bad fix", other_prearm_failures_fatal=False, timeout=10)
+        self.context_pop()
+        self.reboot_sitl()
+
     def SetHomeAltChange(self):
         '''check modes retain altitude when home alt changed'''
         for mode in 'FBWB', 'CRUISE', 'LOITER':
@@ -9858,6 +9999,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.GuidedAttitudeNoGPS,
             self.ScriptStats,
             self.GPSPreArms,
+            self.GPSArmingPrimaryOnly,
+            self.GPSArmingPrimaryOnlyMovingBaseline,
             self.SetHomeAltChange,
             self.SetHomeAltChange2,
             self.SetHomeAltChange3,
