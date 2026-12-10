@@ -4511,6 +4511,9 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
 
         # do a simple up-and-down flight to gather data:
         self.takeoff(15, mode="ALT_HOLD")
+        # let the vehicle settle into a stable hover before measuring, so the
+        # climb-out transient does not leak into the noise-suppression FFT
+        self.wait_altitude(13, 17, relative=True, minimum_duration=10)
         tstart, tend, hover_throttle = self.hover_for_interval(15)
         self.set_parameter("SIM_VIB_MOT_MAX", 0)
         self.do_RTL()
@@ -7029,6 +7032,53 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
             "--serial6=sim:avt_cm62_gimbal:",
         ])
 
+    def MAVLinkCameraComponentIDs(self):
+        '''reject invalid or colliding camera component IDs'''
+        # Upstream's test also counts camera relays and cached replies; this
+        # branch does not have the relay work, so only discovery is checked.
+        self.context_collect('STATUSTEXT')
+        cases = ((-1, 0, 255, False), (256, 0, 100, False), (1, 0, 1, False), (6, 0, 6, False),
+                 (101, 0, 101, True), (0, 100, 100, True), (200, 200, 200, True))
+        for first, second, source_compid, duplicate in cases:
+            self.start_subtest("Camera component IDs %d/%d" % (first, second))
+            self.set_parameters({
+                "CAM1_TYPE": 6,
+                "CAM2_TYPE": 6 if duplicate else 0,
+                "CAM1_COMPID": first,
+                "CAM2_COMPID": second,
+                "SERIAL1_PROTOCOL": 2,
+                "SERIAL2_PROTOCOL": 2,
+            })
+            self.context_clear_collection('STATUSTEXT')
+            self.reboot_sitl()
+            saved_mavfile_global = mavutil.mavfile_global
+            camera = mavutil.mavlink_connection(
+                "tcp:127.0.0.1:%u" % self.adjust_ardupilot_port(5763),
+                source_system=self.sysid_thismav(), source_component=source_compid)
+            mavutil.mavfile_global = saved_mavfile_global
+            try:
+                camera.mav.heartbeat_send(mavutil.mavlink.MAV_TYPE_CAMERA, mavutil.mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+                self.wait_statustext("CAM2_COMPID duplicates CAM1" if duplicate else "CAM1_COMPID must be 0 or 7..255",
+                                     check_context=True)
+                # The slot that owns the ID requests CAMERA_INFORMATION once it
+                # has found the camera; an invalid ID must find nothing.
+                discovered = False
+                tstart = self.get_sim_time()
+                while self.get_sim_time_cached() - tstart < 10:
+                    request = camera.recv_match(type='COMMAND_LONG', blocking=False)
+                    if (request is not None and
+                            request.target_component == source_compid and
+                            request.command == mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE and
+                            int(request.param1) == mavutil.mavlink.MAVLINK_MSG_ID_CAMERA_INFORMATION):
+                        discovered = True
+                        break
+                    self.delay_sim_time(0.2, reason="wait for camera discovery")
+                if discovered != duplicate:
+                    raise NotAchievedException("Camera at component %u: discovered=%s, expected %s" %
+                                               (source_compid, discovered, duplicate))
+            finally:
+                camera.close()
+
     def assert_mount_rpy(self, r, p, y, tolerance=1):
         '''assert mount atttiude in degrees'''
         got_r, got_p, got_y, yaw_is_absolute = self.get_mount_roll_pitch_yaw_deg()
@@ -7371,6 +7421,7 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
         # find a motor peak
         if takeoff:
             self.takeoff(10, mode="ALT_HOLD")
+            self.wait_altitude(8, 12, relative=True, minimum_duration=10)
 
         tstart, tend, hover_throttle = self.hover_for_interval(15)
         self.do_RTL()
@@ -8063,6 +8114,9 @@ class AutoTestCopter(vehicle_test_suite.TestSuite):
 
         # do test flight:
         self.takeoff(10, mode="ALT_HOLD")
+        # let the vehicle settle into a stable hover before measuring, so the
+        # climb-out transient does not leak into the noise-suppression FFT
+        self.wait_altitude(8, 12, relative=True, minimum_duration=10)
         tstart, tend, hover_throttle = self.hover_for_interval(15)
         # fly fast forrest!
         self.set_rc(3, 1900)
@@ -16705,6 +16759,7 @@ return update, 1000
             self.MountViewPro,
             self.MountAVTCM62,
             self.MountAVTCM62Dual,
+            self.MAVLinkCameraComponentIDs,
             self.FlyMissionTwice,
             self.FlyMissionTwiceWithReset,
             self.MissionIndexValidity,
