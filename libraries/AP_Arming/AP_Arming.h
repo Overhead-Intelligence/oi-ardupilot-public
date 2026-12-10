@@ -209,6 +209,9 @@ protected:
 
     virtual bool gps_checks(bool report);
 
+    // true if the vehicle can navigate on GPS receiver i
+    bool gps_receiver_used(uint8_t i) const;
+
     bool battery_checks(bool report);
 
     bool hardware_safety_check(bool report);
