@@ -8334,12 +8334,6 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         arms_with_warning(None)
         self.set_parameter("SIM_GPS1_JAM", 0)
 
-        self.start_subtest("GPS 1 at 1Hz is not healthy: arms, with a warning")
-        self.set_parameter("SIM_GPS1_HZ", 1)
-        self.delay_sim_time(10, reason="GPS 1 rate to drop")
-        arms_with_warning("GPS 1: not healthy (unused: GPS_AUTO_SWITCH 0)")
-        self.set_parameter("SIM_GPS1_HZ", 5)
-
         self.start_subtest("GPS_AUTO_SWITCH 1: GPS 1 without a fix refuses")
         self.set_parameters({
             "GPS_AUTO_SWITCH": 1,  # use best
@@ -8375,6 +8369,16 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.assert_prearm_failure("PreArm: GPS 1: Bad fix", other_prearm_failures_fatal=False, timeout=30)
         self.set_parameter("GPS_PRIMARY", 1)
         arms_with_warning("GPS 1: Bad fix (unused: GPS_AUTO_SWITCH 0)")
+
+        # last: after a spell at 1Hz, GPS 1 takes tens of seconds at 5Hz
+        # to count as healthy again (its average message interval decays
+        # by 2% a message), which would hide later subtests' failures
+        self.start_subtest("GPS 1 at 1Hz is not healthy: arms, with a warning")
+        self.set_parameter("SIM_GPS1_FIXTYPE", 6)
+        self.delay_sim_time(5, reason="GPS 1 to regain its fix")
+        self.set_parameter("SIM_GPS1_HZ", 1)
+        self.delay_sim_time(10, reason="GPS 1 rate to drop")
+        arms_with_warning("GPS 1: not healthy (unused: GPS_AUTO_SWITCH 0)")
 
         if feeder.count == 0:
             raise NotAchievedException("Never sent any GPS_INPUT messages")
