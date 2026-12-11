@@ -699,6 +699,30 @@ bool AP_Arming::compass_checks(bool report)
 }
 
 #if AP_GPS_ENABLED
+/*
+  true if the vehicle can navigate on GPS receiver i, so it must pass
+  the GPS checks. With GPS_AUTO_SWITCH 0 the vehicle uses only the
+  primary GPS (and the rover that gives a moving baseline primary its
+  yaw), unless EK3_AFFINITY gives each EKF3 core its own GPS. With any
+  other GPS_AUTO_SWITCH value any receiver can become the primary or be
+  blended in.
+ */
+bool AP_Arming::gps_receiver_used(uint8_t i) const
+{
+    const AP_GPS &gps = AP::gps();
+    if (!gps.using_primary_only()) {
+        return true;
+    }
+#if AP_AHRS_NAVEKF3_ENABLED
+    if (AP::ahrs().ekf3.EKF3.gps_affinity_enabled()) {
+        return true;
+    }
+#endif
+    // GPS_PRIMARY as in force now; it can be changed at any time
+    const uint8_t primary = gps.primary_sensor();
+    return i == primary || i == gps.yaw_source_instance(primary);
+}
+
 bool AP_Arming::gps_checks(bool report)
 {
     const AP_GPS &gps = AP::gps();
@@ -713,6 +737,10 @@ bool AP_Arming::gps_checks(bool report)
             return false;
         }
 
+        // a receiver the vehicle can't navigate on (see
+        // gps_receiver_used) needn't have a fix or be healthy, and is
+        // not compared with the others
+        bool unused_receiver = false;
         for (uint8_t i = 0; i < gps.num_sensors(); i++) {
 #if AP_GPS_BLENDED_ENABLED
             if ((i != GPS_BLENDED_INSTANCE) &&
@@ -727,15 +755,25 @@ bool AP_Arming::gps_checks(bool report)
                 continue;
             }
 
-            //GPS OK?
+            const char *problem = nullptr;
             if (gps.status(i) < AP_GPS_FixType::FIX_3D) {
-                check_failed(Check::GPS, report, "GPS %i: Bad fix", i+1);
-                return false;
+                // GPS OK?
+                problem = "Bad fix";
+            } else if (!gps.is_healthy(i)) {
+                // GPS update rate acceptable
+                problem = "not healthy";
             }
 
-            //GPS update rate acceptable
-            if (!gps.is_healthy(i)) {
-                check_failed(Check::GPS, report, "GPS %i: not healthy", i+1);
+            if (!gps_receiver_used(i)) {
+                unused_receiver = true;
+                if (problem != nullptr && report) {
+                    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "GPS %u: %s (unused: GPS_AUTO_SWITCH 0)", unsigned(i+1), problem);
+                }
+                continue;
+            }
+
+            if (problem != nullptr) {
+                check_failed(Check::GPS, report, "GPS %i: %s", i+1, problem);
                 return false;
             }
         }
@@ -747,7 +785,7 @@ bool AP_Arming::gps_checks(bool report)
 
         // check GPSs are within 50m of each other and that blending is healthy
         float distance_m;
-        if (!gps.all_consistent(distance_m)) {
+        if (!unused_receiver && !gps.all_consistent(distance_m)) {
             check_failed(Check::GPS, report, "GPS positions differ by %4.1fm",
                          (double)distance_m);
             return false;

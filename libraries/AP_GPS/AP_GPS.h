@@ -293,6 +293,12 @@ public:
         return primary_instance;
     }
 
+    // true if GPS_AUTO_SWITCH is 0: the GPS set by GPS_PRIMARY is
+    // always used, and no other receiver is switched to or blended in
+    bool using_primary_only(void) const {
+        return GPSAutoSwitch(_auto_switch.get()) == GPSAutoSwitch::NONE;
+    }
+
     /// Query GPS status
     AP_GPS_FixType status(uint8_t instance) const {
         if (_force_disable_gps && state[instance].status > AP_GPS_FixType::NONE) {
