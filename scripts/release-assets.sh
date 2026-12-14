@@ -55,6 +55,20 @@ BOARDS=(CubeOrangePlus CubeOrangePlus-ODID)
 VEHICLE_TARGET="plane"
 VEHICLE_BIN="arduplane"
 
+# AP_Periph firmware for OI's DroneCAN nodes, built from the same commit so a
+# node's firmware has the same fixes as the autopilot's. Release files are
+# ap_periph-<board>-<tag>.apj (flash from a ground station's DroneCAN page) and
+# .bin (raw image). A new board also needs a line in board_id_for below.
+#
+#   MatekL431-AUAV  the DroneCAN airspeed and barometer node on the pitot mast
+#                   (OI's CAN airspeed board, which runs the stock Matek build).
+#                   It needs upstream commit 8fb11783c7 (AUAV poll 40 ms to
+#                   50 ms), which no 4.7 release has: without it the node now and
+#                   then sends one empty static-pressure sample marked healthy.
+PERIPH_BOARDS=(MatekL431-AUAV)
+PERIPH_BIN="AP_Periph"
+PERIPH_ASSET="ap_periph"
+
 # The board id each build must carry (Tools/AP_Bootloader/board_types.txt). It
 # is written here as well so that the check below does not read its expected
 # value from the same hwdef it is checking.
@@ -62,6 +76,7 @@ board_id_for() {
     case "$1" in
         CubeOrangePlus)      echo 1063 ;;
         CubeOrangePlus-ODID) echo 11063 ;;
+        MatekL431-AUAV)      echo 1062 ;;
         *) fail "no board id listed for $1 in board_id_for" ;;
     esac
 }
@@ -192,7 +207,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 MANIFEST="$OUT/build-manifest.txt"
 {
-    echo "Overhead Intelligence ArduPlane firmware"
+    echo "Overhead Intelligence ArduPlane and AP_Periph firmware"
     echo "tag:              $TAG"
     echo "commit:           $head_commit"
     echo "upstream base:    $AP_BASE"
@@ -256,6 +271,43 @@ for BOARD in "${BOARDS[@]}"; do
             echo "  ${base}.bin            raw image"
             echo "  ${base}_with_bl.hex    image with bootloader, for a bare board over DFU"
         fi
+        echo
+    } >> "$MANIFEST"
+    say "$BOARD built, board id $got_id, $flash bytes of flash"
+done
+
+# The DroneCAN node images. No image with a bootloader: the board's bootloader
+# (Tools/bootloaders/<board>_bl.hex) goes on once, over SWD, and the firmware is
+# then loaded over CAN.
+for BOARD in "${PERIPH_BOARDS[@]}"; do
+    say "configuring $BOARD"
+    ./waf configure --board "$BOARD" >&2 || fail "waf configure failed for $BOARD"
+    say "building AP_Periph for $BOARD"
+    ./waf AP_Periph >&2 || fail "waf AP_Periph failed for $BOARD"
+
+    bindir="build/$BOARD/bin"
+    base="${PERIPH_ASSET}-${BOARD}-${TAG}"
+    [ -s "$bindir/${PERIPH_BIN}.apj" ] ||
+        fail "$bindir/${PERIPH_BIN}.apj is missing or empty after a successful build"
+    want_id="$(board_id_for "$BOARD")"
+    got_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["board_id"])' \
+        "$bindir/${PERIPH_BIN}.apj")" || fail "could not read board_id from the $BOARD image"
+    [ "$got_id" = "$want_id" ] ||
+        fail "the $BOARD image carries board id $got_id, expected $want_id"
+    for ext in apj bin; do
+        [ -s "$bindir/${PERIPH_BIN}.$ext" ] ||
+            fail "$bindir/${PERIPH_BIN}.$ext is missing or empty after a successful build"
+        cp "$bindir/${PERIPH_BIN}.$ext" "$OUT/${base}.$ext"
+    done
+
+    flash="$(wc -c < "$bindir/${PERIPH_BIN}.bin" | tr -d ' ')"
+    {
+        echo "$BOARD (AP_Periph, DroneCAN node)"
+        echo "  board id:               $got_id"
+        echo "  flash (${PERIPH_BIN}.bin):   $flash bytes"
+        echo "  ${base}.apj   flash over CAN from a ground station"
+        echo "  ${base}.bin   raw image"
+        echo "  bootloader:             Tools/bootloaders/${BOARD%%-*}_bl.hex (stock), SWD, first flash only"
         echo
     } >> "$MANIFEST"
     say "$BOARD built, board id $got_id, $flash bytes of flash"
