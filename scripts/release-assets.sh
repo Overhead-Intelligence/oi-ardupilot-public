@@ -69,6 +69,13 @@ PERIPH_BOARDS=(MatekL431-AUAV)
 PERIPH_BIN="AP_Periph"
 PERIPH_ASSET="ap_periph"
 
+# periph-manifest.json lists the node images in the layout of ArduPilot's
+# firmware manifest (manifest.json), so a ground station that already reads
+# that can read this one too. OI's QGroundControl fetches it from
+# releases/latest/download/periph-manifest.json and offers OI's image for these
+# boards instead of ArduPilot's. The URLs point at this release's files.
+RELEASE_URL="https://github.com/Overhead-Intelligence/oi-ardupilot-public/releases/download"
+
 # The board id each build must carry (Tools/AP_Bootloader/board_types.txt). It
 # is written here as well so that the check below does not read its expected
 # value from the same hwdef it is checking.
@@ -276,6 +283,11 @@ for BOARD in "${BOARDS[@]}"; do
     say "$BOARD built, board id $got_id, $flash bytes of flash"
 done
 
+PERIPH_LIST="$(mktemp -t oi-periph-XXXXXX.tsv)"
+trap 'rm -f "$HWDEF" "$PERIPH_LIST"' EXIT
+PERIPH_VER="$(sed -n 's/^#define THISFIRMWARE "AP_Periph \(.*\)"$/\1/p' Tools/AP_Periph/version.h)"
+[ -n "$PERIPH_VER" ] || fail "could not read THISFIRMWARE from Tools/AP_Periph/version.h"
+
 # The DroneCAN node images. No image with a bootloader: the board's bootloader
 # (Tools/bootloaders/<board>_bl.hex) goes on once, over SWD, and the firmware is
 # then loaded over CAN.
@@ -301,6 +313,7 @@ for BOARD in "${PERIPH_BOARDS[@]}"; do
     done
 
     flash="$(wc -c < "$bindir/${PERIPH_BIN}.bin" | tr -d ' ')"
+    printf '%s\t%s\n' "$BOARD" "${base}.bin" >> "$PERIPH_LIST"
     {
         echo "$BOARD (AP_Periph, DroneCAN node)"
         echo "  board id:               $got_id"
@@ -312,6 +325,26 @@ for BOARD in "${PERIPH_BOARDS[@]}"; do
     } >> "$MANIFEST"
     say "$BOARD built, board id $got_id, $flash bytes of flash"
 done
+
+python3 - "$PERIPH_LIST" "$OUT/periph-manifest.json" "$PERIPH_VER" "$head_commit" "$RELEASE_URL/$TAG" "$TAG" <<'PY' ||
+import json, sys
+rows, out, ver, sha, url, tag = sys.argv[1:7]
+fw = []
+for line in open(rows):
+    board, name = line.rstrip("\n").split("\t")
+    fw.append({
+        "platform": board,
+        "mav-type": "CAN_PERIPHERAL",
+        "mav-firmware-version-type": "OFFICIAL",
+        "mav-firmware-version": ver,
+        "git-sha": sha,
+        "format": "bin",
+        "url": url + "/" + name,
+        "oi-release": tag,
+    })
+json.dump({"format-version": "1.0.0", "firmware": fw}, open(out, "w"), indent=1)
+PY
+    fail "could not write periph-manifest.json"
 
 # ---------------------------------------------------------------- output
 
@@ -325,7 +358,7 @@ first_apj="$(ls -1 -- *.apj | grep -i 'CubeOrangePlus' | LC_ALL=C sort -f | head
 [ "$first_apj" = "$open_apj" ] ||
     fail "$first_apj would list before $open_apj, so a tool that takes the first match would offer it to an open board (see asset_stem)"
 
-sha256sum ./*.apj ./*.bin ./*_with_bl.hex build-manifest.txt | sed 's| \./| |' > SHA256SUMS.txt
+sha256sum ./*.apj ./*.bin ./*_with_bl.hex build-manifest.txt periph-manifest.json | sed 's| \./| |' > SHA256SUMS.txt
 
 for f in *; do
     printf '%s\n' "$OUT/$f"
