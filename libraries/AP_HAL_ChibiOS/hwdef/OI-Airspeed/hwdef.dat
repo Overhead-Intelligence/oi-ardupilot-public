@@ -1,0 +1,31 @@
+# OI DroneCAN airspeed node: STM32L431 and AUAV-L10D (10 inH2O).
+# Keep Matek's board ID (1062), flash layout and bootloader for existing
+# OI boards running MatekL431-AUAV. The ID does not identify the sensor.
+include ../MatekL431/hwdef.inc
+
+# Only the USART1 debug pads are routed. No SPI magnetometer, MSP or GPS.
+undef SPI1 MAG_CS SPARE_CS
+undef SERIAL_ORDER USART2 USART3
+SERIAL_ORDER USART1
+
+define HAL_USE_ADC FALSE
+define STM32_ADC_USE_ADC1 FALSE
+define HAL_DISABLE_ADC_DRIVER TRUE
+
+# Application only. The stock bootloader uses 1 Mbit/s for CAN updates.
+define AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000
+
+# I2C2 is logical bus 0. The AUAV driver probes 0x26 for differential
+# pressure. The sensor rail is enabled by an external pull-up on PA8.
+define AP_PERIPH_AIRSPEED_ENABLED 1
+define HAL_AIRSPEED_TYPE_DEFAULT 17
+define AIRSPEED_MAX_SENSORS 1
+
+# Absolute pressure from the same sensor.
+define AP_PERIPH_BARO_ENABLED 1
+define AP_BARO_BACKEND_DEFAULT_ENABLED 0
+define AP_BARO_AUAV_ENABLED 1
+define BARO_MAX_INSTANCES 1
+BARO AUAV I2C:0:0x27
+
+USE_BOOTLOADER_FROM_BOARD MatekL431

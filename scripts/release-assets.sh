@@ -28,8 +28,8 @@
 # the Arm toolchain ArduPilot pins and the Python packages waf needs; builds
 # ArduPlane for each board in BOARDS from this commit, stamped with
 # AP_CUSTOM_FIRMWARE_STRING; checks that each image carries its board's id and
-# that the locked build's bootloader is the pinned one; and prints the images,
-# a manifest and a checksum file.
+# that the locked build's bootloader is the pinned one; builds the OI airspeed
+# node; and prints the images, manifests and a checksum file.
 #
 # The firmware reports both identities without either being written twice here:
 # AP_CUSTOM_FIRMWARE_STRING replaces the firmware string and ArduPilot keeps the
@@ -55,6 +55,12 @@ BOARDS=(CubeOrangePlus CubeOrangePlus-ODID)
 VEHICLE_TARGET="plane"
 VEHICLE_BIN="arduplane"
 
+# The Matek bootloader accepts this image, but its ID cannot distinguish a
+# genuine Matek board from an OI board running the old MatekL431-AUAV build.
+# Only advertise the OI name. A legacy board requires manual identification.
+PERIPH_BOARD="OI-Airspeed"
+RELEASE_URL="https://github.com/Overhead-Intelligence/oi-ardupilot-public/releases/download"
+
 # The board id each build must carry (Tools/AP_Bootloader/board_types.txt). It
 # is written here as well so that the check below does not read its expected
 # value from the same hwdef it is checking.
@@ -62,6 +68,7 @@ board_id_for() {
     case "$1" in
         CubeOrangePlus)      echo 1063 ;;
         CubeOrangePlus-ODID) echo 11063 ;;
+        OI-Airspeed)         echo 1062 ;;
         *) fail "no board id listed for $1 in board_id_for" ;;
     esac
 }
@@ -159,7 +166,9 @@ say "arm-none-eabi-gcc $ARM_VER"
 # always fails, and makes a correct install read as a broken one.
 # pyserial is needed by a build with Remote ID in it: such an image carries an
 # app descriptor, and the step that writes it imports Tools/scripts/uploader.py.
-if ! python3 -c "import em, serial" >/dev/null 2>&1; then
+# Without intelhex waf silently skips the open board's with-bootloader image.
+have_build_packages() { python3 -c "import em, intelhex, pymavlink, serial" >/dev/null 2>&1; }
+if ! have_build_packages; then
     say "installing waf's Python packages in a virtualenv"
     python3 -m venv "$HOME/ap-venv" || fail "could not create the virtualenv"
     "$HOME/ap-venv/bin/python" -m pip install --quiet --upgrade pip ||
@@ -169,8 +178,7 @@ if ! python3 -c "import em, serial" >/dev/null 2>&1; then
         fail "could not install waf's Python packages"
     export PATH="$HOME/ap-venv/bin:$PATH"
 fi
-python3 -c "import em, pymavlink, serial" >/dev/null 2>&1 ||
-    fail "empy (module em), pymavlink and pyserial are still not importable by $(command -v python3)"
+have_build_packages || fail "waf's Python packages are still not importable by $(command -v python3)"
 
 # Full (not shallow) submodules: a shallow fetch cannot always reach the exact
 # commit a submodule is pinned to, and a release build is the wrong place to
@@ -188,7 +196,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 MANIFEST="$OUT/build-manifest.txt"
 {
-    echo "Overhead Intelligence ArduPlane firmware"
+    echo "Overhead Intelligence ArduPlane and AP_Periph firmware"
     echo "tag:              $TAG"
     echo "commit:           $head_commit"
     echo "upstream base:    $AP_BASE"
@@ -257,12 +265,78 @@ for BOARD in "${BOARDS[@]}"; do
     say "$BOARD built, board id $got_id, $flash bytes of flash"
 done
 
+# ---------------------------------------------------------------- DroneCAN node
+
+say "configuring $PERIPH_BOARD"
+./waf configure --board "$PERIPH_BOARD" >&2 || fail "waf configure failed for $PERIPH_BOARD"
+want_id="$(board_id_for "$PERIPH_BOARD")"
+defaults=("HAL_AIRSPEED_TYPE_DEFAULT 17" "AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000")
+for def in "APJ_BOARD_ID $want_id" "${defaults[@]}"; do
+    grep -Fxq "#define $def" "build/$PERIPH_BOARD/hwdef.h" ||
+        fail "$PERIPH_BOARD: expected '#define $def' in hwdef.h"
+done
+
+say "building AP_Periph for $PERIPH_BOARD"
+./waf AP_Periph >&2 || fail "waf AP_Periph failed for $PERIPH_BOARD"
+bindir="build/$PERIPH_BOARD/bin"
+base="ap_periph-${PERIPH_BOARD}-${TAG}"
+for ext in apj bin; do
+    src="$bindir/AP_Periph.$ext"
+    [ -s "$src" ] || fail "$src is missing or empty after a successful build"
+    cp "$src" "$OUT/$base.$ext"
+done
+
+# QGroundControl reads the ArduPilot manifest layout and sends the raw .bin,
+# not its .apj wrapper. Check both before publishing the download URL.
+periph_ver="$(sed -n 's/^#define THISFIRMWARE "AP_Periph \(.*\)"$/\1/p' Tools/AP_Periph/version.h)"
+[ -n "$periph_ver" ] || fail "could not read THISFIRMWARE from Tools/AP_Periph/version.h"
+python3 - "$OUT/$base" "$PERIPH_BOARD" "$want_id" "$periph_ver" "$head_commit" "$RELEASE_URL" "$TAG" <<'PY'
+import base64
+import json
+from pathlib import Path
+import sys
+import zlib
+
+stem, board, board_id, version, commit, url, tag = sys.argv[1:]
+apj = json.loads(Path(stem + ".apj").read_text())
+binary = Path(stem + ".bin")
+if apj["board_id"] != int(board_id) or apj["summary"] != board:
+    sys.exit(f"Expected {board} (board ID {board_id}) in the AP_Periph image")
+if zlib.decompress(base64.b64decode(apj["image"])) != binary.read_bytes():
+    sys.exit(f"{binary.name} does not match the AP_Periph package")
+
+entry = {
+    "platform": board,
+    "mav-type": "CAN_PERIPHERAL",
+    "mav-firmware-version-type": "OFFICIAL",
+    "mav-firmware-version": version,
+    "git-sha": commit,
+    "format": "bin",
+    "url": f"{url}/{tag}/{binary.name}",
+    "oi-release": tag,
+}
+with (binary.parent / "periph-manifest.json").open("w") as out:
+    json.dump({"format-version": "1.0.0", "firmware": [entry]}, out, indent=2)
+    out.write("\n")
+PY
+
+{
+    echo "$PERIPH_BOARD (AP_Periph, DroneCAN node)"
+    echo "  board id:               $want_id (shared with MatekL431; verify OI hardware before migration)"
+    echo "  flash (AP_Periph.bin):  $(wc -c < "$bindir/AP_Periph.bin") bytes"
+    echo "  $base.apj   firmware package"
+    echo "  $base.bin   raw DroneCAN image"
+    echo "  bootloader:             stock MatekL431, 1 Mbit/s for CAN updates and recovery"
+    echo "  application defaults (stored settings take precedence):"
+    printf '    %s\n' "${defaults[@]}"
+    echo
+} >> "$MANIFEST"
+
 # ---------------------------------------------------------------- output
 
 cd "$OUT"
-sha256sum ./*.apj ./*.bin ./*_with_bl.hex build-manifest.txt | sed 's| \./| |' > SHA256SUMS.txt
+sha256sum ./*.apj ./*.bin ./*_with_bl.hex build-manifest.txt periph-manifest.json | sed 's| \./| |' > SHA256SUMS.txt
 
-for f in *; do
-    printf '%s\n' "$OUT/$f"
-done
-say "attaching $(ls -1 | wc -l | tr -d ' ') files"
+assets=("$OUT"/*)
+printf '%s\n' "${assets[@]}"
+say "attaching ${#assets[@]} files"

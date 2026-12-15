@@ -4,6 +4,10 @@
 
 extern const AP_HAL::HAL &hal;
 
+#ifndef AP_PERIPH_CAN_BAUDRATE_DEFAULT
+#define AP_PERIPH_CAN_BAUDRATE_DEFAULT 1000000
+#endif
+
 #ifndef HAL_PERIPH_LED_BRIGHT_DEFAULT
 #define HAL_PERIPH_LED_BRIGHT_DEFAULT 100
 #endif
@@ -99,7 +103,7 @@ const AP_Param::Info AP_Periph_FW::var_info[] = {
     // @Range: 10000 1000000
     // @User: Advanced
     // @RebootRequired: True
-    GARRAY(can_baudrate,     0, "CAN_BAUDRATE", 1000000),
+    GARRAY(can_baudrate,     0, "CAN_BAUDRATE", AP_PERIPH_CAN_BAUDRATE_DEFAULT),
 
 #if AP_CAN_SLCAN_ENABLED
     // @Param: CAN_SLCAN_CPORT
