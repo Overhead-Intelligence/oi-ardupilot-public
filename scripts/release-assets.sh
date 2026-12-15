@@ -71,10 +71,12 @@ PERIPH_BOARDS=(MatekL431-AUAV)
 #   MatekL431-AUAV  OI's board carries the AUAV-L10D (10 inH2O), so ARSPD_TYPE
 #                   defaults to 17 (AUAV-10in). The stock default, 19
 #                   (AUAV-30in, Matek's own part), reads 3 times the real
-#                   pressure on OI's board. A value set on a node is kept.
+#                   pressure on OI's board. CAN_BAUDRATE defaults to 500000,
+#                   the speed of the SkyLord bus the node sits on (stock is
+#                   1000000). Values set on a node are kept.
 periph_hwdef_for() {
     case "$1" in
-        MatekL431-AUAV) printf 'undef HAL_AIRSPEED_TYPE_DEFAULT\ndefine HAL_AIRSPEED_TYPE_DEFAULT 17\n' ;;
+        MatekL431-AUAV) printf 'undef HAL_AIRSPEED_TYPE_DEFAULT\ndefine HAL_AIRSPEED_TYPE_DEFAULT 17\ndefine AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000\n' ;;
         *) ;;
     esac
 }
@@ -312,6 +314,8 @@ for BOARD in "${PERIPH_BOARDS[@]}"; do
     if [ "$BOARD" = "MatekL431-AUAV" ]; then
         grep -q '^#define HAL_AIRSPEED_TYPE_DEFAULT 17$' "build/$BOARD/hwdef.h" ||
             fail "$BOARD: the ARSPD_TYPE default 17 did not reach the board definition"
+        grep -q '^#define AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000$' "build/$BOARD/hwdef.h" ||
+            fail "$BOARD: the CAN_BAUDRATE default 500000 did not reach the board definition"
     fi
     say "building AP_Periph for $BOARD"
     ./waf AP_Periph >&2 || fail "waf AP_Periph failed for $BOARD"
