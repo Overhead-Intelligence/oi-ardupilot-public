@@ -66,6 +66,18 @@ VEHICLE_BIN="arduplane"
 #                   50 ms), which no 4.7 release has: without it the node now and
 #                   then sends one empty static-pressure sample marked healthy.
 PERIPH_BOARDS=(MatekL431-AUAV)
+
+# Board-definition lines added to a node build, on top of the stock hwdef.
+#   MatekL431-AUAV  OI's board carries the AUAV-L10D (10 inH2O), so ARSPD_TYPE
+#                   defaults to 17 (AUAV-10in). The stock default, 19
+#                   (AUAV-30in, Matek's own part), reads 3 times the real
+#                   pressure on OI's board. A value set on a node is kept.
+periph_hwdef_for() {
+    case "$1" in
+        MatekL431-AUAV) printf 'undef HAL_AIRSPEED_TYPE_DEFAULT\ndefine HAL_AIRSPEED_TYPE_DEFAULT 17\n' ;;
+        *) ;;
+    esac
+}
 PERIPH_BIN="AP_Periph"
 PERIPH_ASSET="ap_periph"
 
@@ -293,7 +305,14 @@ PERIPH_VER="$(sed -n 's/^#define THISFIRMWARE "AP_Periph \(.*\)"$/\1/p' Tools/AP
 # then loaded over CAN.
 for BOARD in "${PERIPH_BOARDS[@]}"; do
     say "configuring $BOARD"
-    ./waf configure --board "$BOARD" >&2 || fail "waf configure failed for $BOARD"
+    PERIPH_HWDEF="$(mktemp -t oi-periph-hwdef-XXXXXX.dat)"
+    periph_hwdef_for "$BOARD" > "$PERIPH_HWDEF"
+    ./waf configure --board "$BOARD" --extra-hwdef="$PERIPH_HWDEF" >&2 || fail "waf configure failed for $BOARD"
+    rm -f "$PERIPH_HWDEF"
+    if [ "$BOARD" = "MatekL431-AUAV" ]; then
+        grep -q '^#define HAL_AIRSPEED_TYPE_DEFAULT 17$' "build/$BOARD/hwdef.h" ||
+            fail "$BOARD: the ARSPD_TYPE default 17 did not reach the board definition"
+    fi
     say "building AP_Periph for $BOARD"
     ./waf AP_Periph >&2 || fail "waf AP_Periph failed for $BOARD"
 
@@ -321,6 +340,7 @@ for BOARD in "${PERIPH_BOARDS[@]}"; do
         echo "  ${base}.apj   flash over CAN from a ground station"
         echo "  ${base}.bin   raw image"
         echo "  bootloader:             Tools/bootloaders/${BOARD%%-*}_bl.hex (stock), SWD, first flash only"
+        periph_hwdef_for "$BOARD" | sed 's/^/  hwdef added:            /'
         echo
     } >> "$MANIFEST"
     say "$BOARD built, board id $got_id, $flash bytes of flash"
