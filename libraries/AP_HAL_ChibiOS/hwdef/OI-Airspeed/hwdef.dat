@@ -1,0 +1,40 @@
+# hw definition file for the OI CAN airspeed node
+# (Overhead-Intelligence/pcb-airspeed-sensor): STM32L431, Amphenol AUAV-L10D
+# differential and absolute pressure sensor (10 inH2O), SHT40, TCAN1044V.
+#
+# The board is wired like the Matek L431 CAN node (8 MHz crystal, CAN1 on
+# PB8/PB9, I2C2 on PB13/PB14, LED on PB3, debug USART1 on PB6/PB7), so it
+# shares that board's definition and bootloader. It keeps Matek L431's board
+# id (1062) on purpose: nodes first flashed with the stock MatekL431-AUAV
+# firmware take this firmware over CAN without a new bootloader.
+#
+# What differs from MatekL431-AUAV, all for this board:
+#  - ARSPD_TYPE defaults to 17 (AUAV-10in): the L10D is a 10 inH2O part. The
+#    Matek build's 19 (AUAV-30in) reads 3 times the real pressure here.
+#  - CAN_BAUDRATE defaults to 500000, the SkyLord CAN bus it sits on.
+#  - No MSP: the board has no second UART.
+
+include ../MatekL431/hwdef.inc
+
+define HAL_USE_ADC FALSE
+define STM32_ADC_USE_ADC1 FALSE
+define HAL_DISABLE_ADC_DRIVER TRUE
+
+# ------------------ CAN ----------------------------------
+define AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000
+
+# ------------------ I2C airspeed -------------------------
+define AP_PERIPH_AIRSPEED_ENABLED 1
+
+# AUAV-L10D, 10 inH2O
+define HAL_AIRSPEED_TYPE_DEFAULT 17
+define AIRSPEED_MAX_SENSORS 1
+
+# barometer from the AUAV's absolute channel
+define AP_PERIPH_BARO_ENABLED 1
+define AP_BARO_BACKEND_DEFAULT_ENABLED 0
+define AP_BARO_AUAV_ENABLED 1
+define BARO_MAX_INSTANCES 1
+BARO AUAV I2C:0:0x27
+
+USE_BOOTLOADER_FROM_BOARD MatekL431

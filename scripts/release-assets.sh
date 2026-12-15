@@ -60,28 +60,33 @@ VEHICLE_BIN="arduplane"
 # ap_periph-<board>-<tag>.apj (flash from a ground station's DroneCAN page) and
 # .bin (raw image). A new board also needs a line in board_id_for below.
 #
-#   MatekL431-AUAV  the DroneCAN airspeed and barometer node on the pitot mast
-#                   (OI's CAN airspeed board, which runs the stock Matek build).
-#                   It needs upstream commit 8fb11783c7 (AUAV poll 40 ms to
-#                   50 ms), which no 4.7 release has: without it the node now and
-#                   then sends one empty static-pressure sample marked healthy.
-PERIPH_BOARDS=(MatekL431-AUAV)
+#   OI-Airspeed  OI's DroneCAN airspeed and barometer node on the pitot mast
+#                (pcb-airspeed-sensor). Its own board definition,
+#                libraries/AP_HAL_ChibiOS/hwdef/OI-Airspeed: ARSPD_TYPE 17
+#                (AUAV-10in) and CAN_BAUDRATE 500000 by default. It keeps
+#                Matek L431's board id and bootloader, so nodes first flashed
+#                with the stock MatekL431-AUAV firmware take it over CAN.
+PERIPH_BOARDS=(OI-Airspeed)
+PERIPH_BIN="AP_Periph"
+PERIPH_ASSET="ap_periph"
 
-# Board-definition lines added to a node build, on top of the stock hwdef.
-#   MatekL431-AUAV  OI's board carries the AUAV-L10D (10 inH2O), so ARSPD_TYPE
-#                   defaults to 17 (AUAV-10in). The stock default, 19
-#                   (AUAV-30in, Matek's own part), reads 3 times the real
-#                   pressure on OI's board. CAN_BAUDRATE defaults to 500000,
-#                   the speed of the SkyLord bus the node sits on (stock is
-#                   1000000). Values set on a node are kept.
-periph_hwdef_for() {
+# Defaults a node build must carry, checked in the generated hwdef.h so that a
+# rebase or an edit cannot drop them unnoticed.
+periph_required_defines() {
     case "$1" in
-        MatekL431-AUAV) printf 'undef HAL_AIRSPEED_TYPE_DEFAULT\ndefine HAL_AIRSPEED_TYPE_DEFAULT 17\ndefine AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000\n' ;;
+        OI-Airspeed) printf '%s\n' "HAL_AIRSPEED_TYPE_DEFAULT 17" "AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000" ;;
         *) ;;
     esac
 }
-PERIPH_BIN="AP_Periph"
-PERIPH_ASSET="ap_periph"
+
+# Node names a board's image also replaces, for periph-manifest.json: nodes
+# flashed before OI had its own board definition report the stock name.
+periph_legacy_names() {
+    case "$1" in
+        OI-Airspeed) echo "MatekL431-AUAV" ;;
+        *) ;;
+    esac
+}
 
 # periph-manifest.json lists the node images in the layout of ArduPilot's
 # firmware manifest (manifest.json), so a ground station that already reads
@@ -97,7 +102,7 @@ board_id_for() {
     case "$1" in
         CubeOrangePlus)      echo 1063 ;;
         CubeOrangePlus-ODID) echo 11063 ;;
-        MatekL431-AUAV)      echo 1062 ;;
+        OI-Airspeed)         echo 1062 ;;
         *) fail "no board id listed for $1 in board_id_for" ;;
     esac
 }
@@ -307,16 +312,12 @@ PERIPH_VER="$(sed -n 's/^#define THISFIRMWARE "AP_Periph \(.*\)"$/\1/p' Tools/AP
 # then loaded over CAN.
 for BOARD in "${PERIPH_BOARDS[@]}"; do
     say "configuring $BOARD"
-    PERIPH_HWDEF="$(mktemp -t oi-periph-hwdef-XXXXXX.dat)"
-    periph_hwdef_for "$BOARD" > "$PERIPH_HWDEF"
-    ./waf configure --board "$BOARD" --extra-hwdef="$PERIPH_HWDEF" >&2 || fail "waf configure failed for $BOARD"
-    rm -f "$PERIPH_HWDEF"
-    if [ "$BOARD" = "MatekL431-AUAV" ]; then
-        grep -q '^#define HAL_AIRSPEED_TYPE_DEFAULT 17$' "build/$BOARD/hwdef.h" ||
-            fail "$BOARD: the ARSPD_TYPE default 17 did not reach the board definition"
-        grep -q '^#define AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000$' "build/$BOARD/hwdef.h" ||
-            fail "$BOARD: the CAN_BAUDRATE default 500000 did not reach the board definition"
-    fi
+    ./waf configure --board "$BOARD" >&2 || fail "waf configure failed for $BOARD"
+    while read -r def; do
+        [ -n "$def" ] || continue
+        grep -q "^#define $def\$" "build/$BOARD/hwdef.h" ||
+            fail "$BOARD: '#define $def' is missing from its board definition"
+    done < <(periph_required_defines "$BOARD")
     say "building AP_Periph for $BOARD"
     ./waf AP_Periph >&2 || fail "waf AP_Periph failed for $BOARD"
 
@@ -337,14 +338,20 @@ for BOARD in "${PERIPH_BOARDS[@]}"; do
 
     flash="$(wc -c < "$bindir/${PERIPH_BIN}.bin" | tr -d ' ')"
     printf '%s\t%s\n' "$BOARD" "${base}.bin" >> "$PERIPH_LIST"
+    for legacy in $(periph_legacy_names "$BOARD"); do
+        printf '%s\t%s\n' "$legacy" "${base}.bin" >> "$PERIPH_LIST"
+    done
     {
         echo "$BOARD (AP_Periph, DroneCAN node)"
         echo "  board id:               $got_id"
         echo "  flash (${PERIPH_BIN}.bin):   $flash bytes"
         echo "  ${base}.apj   flash over CAN from a ground station"
         echo "  ${base}.bin   raw image"
-        echo "  bootloader:             Tools/bootloaders/${BOARD%%-*}_bl.hex (stock), SWD, first flash only"
-        periph_hwdef_for "$BOARD" | sed 's/^/  hwdef added:            /'
+        echo "  bootloader:             Tools/bootloaders/$(sed -n "s/^USE_BOOTLOADER_FROM_BOARD //p" "libraries/AP_HAL_ChibiOS/hwdef/$BOARD/hwdef.dat")_bl.hex (stock), SWD, first flash only"
+        periph_required_defines "$BOARD" | sed 's/^/  default:                /'
+        for legacy in $(periph_legacy_names "$BOARD"); do
+            echo "  also offered to nodes named ${legacy} (flashed before OI's board definition)"
+        done
         echo
     } >> "$MANIFEST"
     say "$BOARD built, board id $got_id, $flash bytes of flash"
