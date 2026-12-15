@@ -28,8 +28,8 @@
 # the Arm toolchain ArduPilot pins and the Python packages waf needs; builds
 # ArduPlane for each board in BOARDS from this commit, stamped with
 # AP_CUSTOM_FIRMWARE_STRING; checks that each image carries its board's id and
-# that the locked build's bootloader is the pinned one; and prints the images,
-# a manifest and a checksum file.
+# that the locked build's bootloader is the pinned one; builds the OI airspeed
+# node; and prints the images, manifests and a checksum file.
 #
 # The firmware reports both identities without either being written twice here:
 # AP_CUSTOM_FIRMWARE_STRING replaces the firmware string and ArduPilot keeps the
@@ -55,44 +55,10 @@ BOARDS=(CubeOrangePlus CubeOrangePlus-ODID)
 VEHICLE_TARGET="plane"
 VEHICLE_BIN="arduplane"
 
-# AP_Periph firmware for OI's DroneCAN nodes, built from the same commit so a
-# node's firmware has the same fixes as the autopilot's. Release files are
-# ap_periph-<board>-<tag>.apj (flash from a ground station's DroneCAN page) and
-# .bin (raw image). A new board also needs a line in board_id_for below.
-#
-#   OI-Airspeed  OI's DroneCAN airspeed and barometer node on the pitot mast
-#                (pcb-airspeed-sensor). Its own board definition,
-#                libraries/AP_HAL_ChibiOS/hwdef/OI-Airspeed: ARSPD_TYPE 17
-#                (AUAV-10in) and CAN_BAUDRATE 500000 by default. It keeps
-#                Matek L431's board id and bootloader, so nodes first flashed
-#                with the stock MatekL431-AUAV firmware take it over CAN.
-PERIPH_BOARDS=(OI-Airspeed)
-PERIPH_BIN="AP_Periph"
-PERIPH_ASSET="ap_periph"
-
-# Defaults a node build must carry, checked in the generated hwdef.h so that a
-# rebase or an edit cannot drop them unnoticed.
-periph_required_defines() {
-    case "$1" in
-        OI-Airspeed) printf '%s\n' "HAL_AIRSPEED_TYPE_DEFAULT 17" "AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000" ;;
-        *) ;;
-    esac
-}
-
-# Node names a board's image also replaces, for periph-manifest.json: nodes
-# flashed before OI had its own board definition report the stock name.
-periph_legacy_names() {
-    case "$1" in
-        OI-Airspeed) echo "MatekL431-AUAV" ;;
-        *) ;;
-    esac
-}
-
-# periph-manifest.json lists the node images in the layout of ArduPilot's
-# firmware manifest (manifest.json), so a ground station that already reads
-# that can read this one too. OI's QGroundControl fetches it from
-# releases/latest/download/periph-manifest.json and offers OI's image for these
-# boards instead of ArduPilot's. The URLs point at this release's files.
+# The Matek bootloader accepts this image, but its ID cannot distinguish a
+# genuine Matek board from an OI board running the old MatekL431-AUAV build.
+# Only advertise the OI name. A legacy board requires manual identification.
+PERIPH_BOARD="OI-Airspeed"
 RELEASE_URL="https://github.com/Overhead-Intelligence/oi-ardupilot-public/releases/download"
 
 # The board id each build must carry (Tools/AP_Bootloader/board_types.txt). It
@@ -204,7 +170,9 @@ say "arm-none-eabi-gcc $ARM_VER"
 # always fails, and makes a correct install read as a broken one.
 # pyserial is needed by a build with Remote ID in it: such an image carries an
 # app descriptor, and the step that writes it imports Tools/scripts/uploader.py.
-if ! python3 -c "import em, serial" >/dev/null 2>&1; then
+# Without intelhex waf silently skips the open board's with-bootloader image.
+have_build_packages() { python3 -c "import em, intelhex, pymavlink, serial" >/dev/null 2>&1; }
+if ! have_build_packages; then
     say "installing waf's Python packages in a virtualenv"
     python3 -m venv "$HOME/ap-venv" || fail "could not create the virtualenv"
     "$HOME/ap-venv/bin/python" -m pip install --quiet --upgrade pip ||
@@ -214,8 +182,7 @@ if ! python3 -c "import em, serial" >/dev/null 2>&1; then
         fail "could not install waf's Python packages"
     export PATH="$HOME/ap-venv/bin:$PATH"
 fi
-python3 -c "import em, pymavlink, serial" >/dev/null 2>&1 ||
-    fail "empy (module em), pymavlink and pyserial are still not importable by $(command -v python3)"
+have_build_packages || fail "waf's Python packages are still not importable by $(command -v python3)"
 
 # Full (not shallow) submodules: a shallow fetch cannot always reach the exact
 # commit a submodule is pinned to, and a release build is the wrong place to
@@ -302,80 +269,72 @@ for BOARD in "${BOARDS[@]}"; do
     say "$BOARD built, board id $got_id, $flash bytes of flash"
 done
 
-PERIPH_LIST="$(mktemp -t oi-periph-XXXXXX.tsv)"
-trap 'rm -f "$HWDEF" "$PERIPH_LIST"' EXIT
-PERIPH_VER="$(sed -n 's/^#define THISFIRMWARE "AP_Periph \(.*\)"$/\1/p' Tools/AP_Periph/version.h)"
-[ -n "$PERIPH_VER" ] || fail "could not read THISFIRMWARE from Tools/AP_Periph/version.h"
+# ---------------------------------------------------------------- DroneCAN node
 
-# The DroneCAN node images. No image with a bootloader: the board's bootloader
-# (Tools/bootloaders/<board>_bl.hex) goes on once, over SWD, and the firmware is
-# then loaded over CAN.
-for BOARD in "${PERIPH_BOARDS[@]}"; do
-    say "configuring $BOARD"
-    ./waf configure --board "$BOARD" >&2 || fail "waf configure failed for $BOARD"
-    while read -r def; do
-        [ -n "$def" ] || continue
-        grep -q "^#define $def\$" "build/$BOARD/hwdef.h" ||
-            fail "$BOARD: '#define $def' is missing from its board definition"
-    done < <(periph_required_defines "$BOARD")
-    say "building AP_Periph for $BOARD"
-    ./waf AP_Periph >&2 || fail "waf AP_Periph failed for $BOARD"
-
-    bindir="build/$BOARD/bin"
-    base="${PERIPH_ASSET}-${BOARD}-${TAG}"
-    [ -s "$bindir/${PERIPH_BIN}.apj" ] ||
-        fail "$bindir/${PERIPH_BIN}.apj is missing or empty after a successful build"
-    want_id="$(board_id_for "$BOARD")"
-    got_id="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["board_id"])' \
-        "$bindir/${PERIPH_BIN}.apj")" || fail "could not read board_id from the $BOARD image"
-    [ "$got_id" = "$want_id" ] ||
-        fail "the $BOARD image carries board id $got_id, expected $want_id"
-    for ext in apj bin; do
-        [ -s "$bindir/${PERIPH_BIN}.$ext" ] ||
-            fail "$bindir/${PERIPH_BIN}.$ext is missing or empty after a successful build"
-        cp "$bindir/${PERIPH_BIN}.$ext" "$OUT/${base}.$ext"
-    done
-
-    flash="$(wc -c < "$bindir/${PERIPH_BIN}.bin" | tr -d ' ')"
-    printf '%s\t%s\n' "$BOARD" "${base}.bin" >> "$PERIPH_LIST"
-    for legacy in $(periph_legacy_names "$BOARD"); do
-        printf '%s\t%s\n' "$legacy" "${base}.bin" >> "$PERIPH_LIST"
-    done
-    {
-        echo "$BOARD (AP_Periph, DroneCAN node)"
-        echo "  board id:               $got_id"
-        echo "  flash (${PERIPH_BIN}.bin):   $flash bytes"
-        echo "  ${base}.apj   flash over CAN from a ground station"
-        echo "  ${base}.bin   raw image"
-        echo "  bootloader:             Tools/bootloaders/$(sed -n "s/^USE_BOOTLOADER_FROM_BOARD //p" "libraries/AP_HAL_ChibiOS/hwdef/$BOARD/hwdef.dat")_bl.hex (stock), SWD, first flash only"
-        periph_required_defines "$BOARD" | sed 's/^/  default:                /'
-        for legacy in $(periph_legacy_names "$BOARD"); do
-            echo "  also offered to nodes named ${legacy} (flashed before OI's board definition)"
-        done
-        echo
-    } >> "$MANIFEST"
-    say "$BOARD built, board id $got_id, $flash bytes of flash"
+say "configuring $PERIPH_BOARD"
+./waf configure --board "$PERIPH_BOARD" >&2 || fail "waf configure failed for $PERIPH_BOARD"
+want_id="$(board_id_for "$PERIPH_BOARD")"
+defaults=("HAL_AIRSPEED_TYPE_DEFAULT 17" "AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000")
+for def in "APJ_BOARD_ID $want_id" "${defaults[@]}"; do
+    grep -Fxq "#define $def" "build/$PERIPH_BOARD/hwdef.h" ||
+        fail "$PERIPH_BOARD: expected '#define $def' in hwdef.h"
 done
 
-python3 - "$PERIPH_LIST" "$OUT/periph-manifest.json" "$PERIPH_VER" "$head_commit" "$RELEASE_URL/$TAG" "$TAG" <<'PY' ||
-import json, sys
-rows, out, ver, sha, url, tag = sys.argv[1:7]
-fw = []
-for line in open(rows):
-    board, name = line.rstrip("\n").split("\t")
-    fw.append({
-        "platform": board,
-        "mav-type": "CAN_PERIPHERAL",
-        "mav-firmware-version-type": "OFFICIAL",
-        "mav-firmware-version": ver,
-        "git-sha": sha,
-        "format": "bin",
-        "url": url + "/" + name,
-        "oi-release": tag,
-    })
-json.dump({"format-version": "1.0.0", "firmware": fw}, open(out, "w"), indent=1)
+say "building AP_Periph for $PERIPH_BOARD"
+./waf AP_Periph >&2 || fail "waf AP_Periph failed for $PERIPH_BOARD"
+bindir="build/$PERIPH_BOARD/bin"
+base="ap_periph-${PERIPH_BOARD}-${TAG}"
+for ext in apj bin; do
+    src="$bindir/AP_Periph.$ext"
+    [ -s "$src" ] || fail "$src is missing or empty after a successful build"
+    cp "$src" "$OUT/$base.$ext"
+done
+
+# QGroundControl reads the ArduPilot manifest layout and sends the raw .bin,
+# not its .apj wrapper. Check both before publishing the download URL.
+periph_ver="$(sed -n 's/^#define THISFIRMWARE "AP_Periph \(.*\)"$/\1/p' Tools/AP_Periph/version.h)"
+[ -n "$periph_ver" ] || fail "could not read THISFIRMWARE from Tools/AP_Periph/version.h"
+python3 - "$OUT/$base" "$PERIPH_BOARD" "$want_id" "$periph_ver" "$head_commit" "$RELEASE_URL" "$TAG" <<'PY'
+import base64
+import json
+from pathlib import Path
+import sys
+import zlib
+
+stem, board, board_id, version, commit, url, tag = sys.argv[1:]
+apj = json.loads(Path(stem + ".apj").read_text())
+binary = Path(stem + ".bin")
+if apj["board_id"] != int(board_id) or apj["summary"] != board:
+    sys.exit(f"Expected {board} (board ID {board_id}) in the AP_Periph image")
+if zlib.decompress(base64.b64decode(apj["image"])) != binary.read_bytes():
+    sys.exit(f"{binary.name} does not match the AP_Periph package")
+
+entry = {
+    "platform": board,
+    "mav-type": "CAN_PERIPHERAL",
+    "mav-firmware-version-type": "OFFICIAL",
+    "mav-firmware-version": version,
+    "git-sha": commit,
+    "format": "bin",
+    "url": f"{url}/{tag}/{binary.name}",
+    "oi-release": tag,
+}
+with (binary.parent / "periph-manifest.json").open("w") as out:
+    json.dump({"format-version": "1.0.0", "firmware": [entry]}, out, indent=2)
+    out.write("\n")
 PY
-    fail "could not write periph-manifest.json"
+
+{
+    echo "$PERIPH_BOARD (AP_Periph, DroneCAN node)"
+    echo "  board id:               $want_id (shared with MatekL431; verify OI hardware before migration)"
+    echo "  flash (AP_Periph.bin):  $(wc -c < "$bindir/AP_Periph.bin") bytes"
+    echo "  $base.apj   firmware package"
+    echo "  $base.bin   raw DroneCAN image"
+    echo "  bootloader:             stock MatekL431, 1 Mbit/s for CAN updates and recovery"
+    echo "  application defaults (stored settings take precedence):"
+    printf '    %s\n' "${defaults[@]}"
+    echo
+} >> "$MANIFEST"
 
 # ---------------------------------------------------------------- output
 
@@ -391,7 +350,6 @@ first_apj="$(ls -1 -- *.apj | grep -i 'CubeOrangePlus' | LC_ALL=C sort -f | head
 
 sha256sum ./*.apj ./*.bin ./*_with_bl.hex build-manifest.txt periph-manifest.json | sed 's| \./| |' > SHA256SUMS.txt
 
-for f in *; do
-    printf '%s\n' "$OUT/$f"
-done
-say "attaching $(ls -1 | wc -l | tr -d ' ') files"
+assets=("$OUT"/*)
+printf '%s\n' "${assets[@]}"
+say "attaching ${#assets[@]} files"
