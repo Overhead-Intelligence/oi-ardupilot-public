@@ -71,17 +71,18 @@ in `board_id_for`. Every release carries two builds of the same commit:
 | Board | Release files | What it is |
 |---|---|---|
 | `CubeOrangePlus` | `arduplane-CubeOrangePlus-<tag>.apj`, `.bin`, `_with_bl.hex` | The open build. Any firmware can be loaded over it. |
-| `CubeOrangePlus-ODID` | `arduplane-CubeOrangePlus-ODID-L-<tag>.apj` | The locked Remote ID build: its own board id, Remote ID compiled in, `DID_ENABLE` and `DID_OPTIONS` read-only. |
+| `CubeOrangePlus-ODID` | `arduplane-ODID-L-CubeOrangePlus-<tag>.apj` | The locked Remote ID build: its own board id, Remote ID compiled in, `DID_ENABLE` and `DID_OPTIONS` read-only. |
 
 The locked image loads only on a board that already carries the ODID bootloader, and such a
 board accepts no other build. Installing that bootloader is a separate, one-time step per
 board; the release deliberately ships no with-bootloader image for it, because one written over
 DFU would lock any board it was put on.
 
-The `-L` marks the locked build. Both builds' file names contain `CubeOrangePlus`, so a tool
-that picks an image for a board has to match the whole name; one that only looks for the board
-name inside it can take the locked image for an open board. The hook fails if an image's board
-id is not its board's.
+The `ODID-L-` prefix marks the locked build, and it puts the locked image after the open one.
+GitHub lists a release's files by name, so a tool that takes the first `.apj` whose name
+contains `CubeOrangePlus` still gets the open image. A tool should match the whole name all the
+same; the order is what protects one that does not. The hook fails if an image's board id is not
+its board's, or if the locked image would list before the open one.
 
 A third build, `CubeOrangePlus-ODID-DEV`, is not part of a release. It lives on the
 `odid-unlocked` branch: Remote ID compiled in with nothing locked, for development and bench

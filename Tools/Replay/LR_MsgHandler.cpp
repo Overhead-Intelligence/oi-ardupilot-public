@@ -176,9 +176,35 @@ void LR_MsgHandler_RISH::process_message(uint8_t *msgbytes)
     MSG_CREATE(RISH, msgbytes);
     AP::dal().handle_message(msg);
 }
+/*
+  A board built with auxiliary IMUs (INS_AUX_INSTANCES, 2 on
+  CubeOrangePlus) logs RISI for more IMU instances than a SITL build of
+  Replay has room for; the vehicle writes all of them when logging
+  starts.  The DAL stores them by instance number with no range check,
+  so instances 3 and 4 were written past the end of its per-IMU arrays
+  and onto the sensor positions and filtered gyro of IMUs 0 to 2.  Skip
+  instances this build does not have.
+ */
+static bool ins_instance_ok(const char *name, uint8_t instance)
+{
+    if (instance < INS_MAX_INSTANCES) {
+        return true;
+    }
+    static bool warned;
+    if (!warned) {
+        warned = true;
+        ::printf("Warning: skipping %s for IMU %u and up: Replay is built for %u IMUs (configure with --define INS_AUX_INSTANCES=N to replay more)\n",
+                 name, unsigned(instance), unsigned(INS_MAX_INSTANCES));
+    }
+    return false;
+}
+
 void LR_MsgHandler_RISI::process_message(uint8_t *msgbytes)
 {
     MSG_CREATE(RISI, msgbytes);
+    if (!ins_instance_ok("RISI", msg.instance)) {
+        return;
+    }
     AP::dal().handle_message(msg);
 }
 
