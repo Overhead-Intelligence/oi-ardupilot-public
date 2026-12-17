@@ -1,0 +1,49 @@
+# hw definition file for the OI CAN airspeed node
+# (Overhead-Intelligence/pcb-airspeed-sensor): STM32L431, Amphenol AUAV-L10D
+# differential and absolute pressure sensor (10 inH2O), SHT40, TCAN1044V.
+#
+# The board is wired like the Matek L431 CAN node (8 MHz crystal, CAN1 on
+# PB8/PB9, I2C2 on PB13/PB14, LED on PB3, debug USART1 on PB6/PB7), so it
+# shares that board's definition, flash layout and bootloader. It keeps
+# Matek L431's board id (1062) so that OI boards first flashed with the stock
+# MatekL431-AUAV firmware take this one over CAN. The id does not identify
+# the sensor: a genuine Matek board with the 30 inH2O part shares it.
+#
+# What differs from MatekL431-AUAV, all for this board:
+#  - ARSPD_TYPE defaults to 17 (AUAV-10in): the L10D is a 10 inH2O part. The
+#    Matek build's 19 (AUAV-30in) reads 3 times the real pressure here.
+#  - CAN_BAUDRATE defaults to 500000, the SkyLord CAN bus it sits on.
+#  - Only the USART1 debug pads are routed: no SPI magnetometer, MSP or GPS.
+include ../MatekL431/hwdef.inc
+
+undef SPI1 MAG_CS SPARE_CS
+undef SERIAL_ORDER USART2 USART3
+SERIAL_ORDER USART1
+
+define HAL_USE_ADC FALSE
+define STM32_ADC_USE_ADC1 FALSE
+define HAL_DISABLE_ADC_DRIVER TRUE
+
+# ------------------ CAN ----------------------------------
+# Application only. The stock bootloader always runs CAN at 1 Mbit/s (AP_Periph
+# hands it the node id and file, not the bus speed), so a CAN update or a
+# recovery needs a 1 Mbit/s bus; on a 500 kbit/s bus use a bench bus or SWD.
+define AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000
+
+# ------------------ I2C airspeed -------------------------
+# I2C2 is logical bus 0. The AUAV answers at 0x26 (differential) and 0x27
+# (absolute). The sensor supply switch (SENS_EN) is on in hardware.
+define AP_PERIPH_AIRSPEED_ENABLED 1
+
+# AUAV-L10D, 10 inH2O
+define HAL_AIRSPEED_TYPE_DEFAULT 17
+define AIRSPEED_MAX_SENSORS 1
+
+# barometer from the AUAV's absolute channel
+define AP_PERIPH_BARO_ENABLED 1
+define AP_BARO_BACKEND_DEFAULT_ENABLED 0
+define AP_BARO_AUAV_ENABLED 1
+define BARO_MAX_INSTANCES 1
+BARO AUAV I2C:0:0x27
+
+USE_BOOTLOADER_FROM_BOARD MatekL431
