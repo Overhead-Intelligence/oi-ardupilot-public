@@ -845,6 +845,61 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.assert_current_onboard_log_contains_message("STLP")
         self.fly_home_land_and_disarm()
 
+    def _mean_airspeed(self, duration):
+        '''mean VFR_HUD airspeed over duration seconds of sim time'''
+        tstart = self.get_sim_time()
+        total = 0
+        count = 0
+        while self.get_sim_time_cached() - tstart < duration:
+            m = self.mav.recv_match(type='VFR_HUD', blocking=True, timeout=1)
+            if m is None:
+                continue
+            total += m.airspeed
+            count += 1
+        if count == 0:
+            raise NotAchievedException("no VFR_HUD")
+        return total / count
+
+    def StallGustMargin(self):
+        '''stall prevention gust margin: faster in rough air, unchanged in calm air'''
+        self.set_parameters({
+            "STALL_PREVENTION": 1,
+            "STALL_OPTIONS": 15,
+            "AIRSPEED_CRUISE": 16,
+            "AIRSPEED_MIN": 14,
+            "AIRSPEED_STALL": 13,
+            # the climb-out pulls count as bumpiness: start each segment clean
+            "STALL_GUST_K": 0,
+        })
+        self.set_message_rate_hz('VFR_HUD', 10)
+        self.takeoff(alt=150)
+        self.change_mode('LOITER')
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.delay_sim_time(20)
+
+        results = {}
+        for turbulence in (0, 2):
+            self.set_parameter("SIM_WIND_TURB", turbulence)
+            for gust_k in (0, 3):
+                self.start_subtest("SIM_WIND_TURB=%u STALL_GUST_K=%u" % (turbulence, gust_k))
+                self.set_parameter("STALL_GUST_K", gust_k)
+                # let the bumpiness measure and the speed settle
+                self.delay_sim_time(30)
+                results[(turbulence, gust_k)] = self._mean_airspeed(30)
+                self.progress("SIM_WIND_TURB=%u STALL_GUST_K=%u: mean airspeed %.1f m/s" %
+                              (turbulence, gust_k, results[(turbulence, gust_k)]))
+        self.set_parameter("SIM_WIND_TURB", 0)
+
+        calm = results[(0, 3)] - results[(0, 0)]
+        rough = results[(2, 3)] - results[(2, 0)]
+        if abs(calm) > 0.7:
+            raise NotAchievedException("gust margin changed the speed in calm air by %.1f m/s" % calm)
+        if rough < 1.0:
+            raise NotAchievedException("gust margin did not raise the speed in rough air (%.1f m/s)" % rough)
+
+        self.assert_current_onboard_log_contains_message("STLP")
+        self.fly_home_land_and_disarm()
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -8194,6 +8249,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.MAV_CMD_NAV_LOITER_TO_ALT,
             self.DeepStall,
             self.AcceleratedStallProtection,
+            self.StallGustMargin,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,
