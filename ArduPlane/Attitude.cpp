@@ -720,9 +720,13 @@ void Plane::update_load_factor(void)
         const float vs = aparm.airspeed_stall;
         float lf = aerodynamic_load_factor;
         if (is_positive(g2.stall_gust_k)) {
-            const float lf_max = sq(float(aparm.airspeed_max.get()) / vs);
-            lf = MAX(aerodynamic_load_factor, MIN(lf + g2.stall_gust_k * stall_prot.gust_size, lf_max));
+            lf += g2.stall_gust_k * stall_prot.gust_size;
         }
+        // the measured load and the gust margin never ask TECS for more than
+        // AIRSPEED_MAX: TECS would raise its maximum to match (a hard
+        // pull-out asked 38 m/s against 30). The demanded bank's part is as before
+        const float lf_max = sq(float(aparm.airspeed_max.get()) / vs);
+        lf = MIN(lf, MAX(lf_max, stall_prot.commanded_lf));
         /*
           give TECS a minimum airspeed that moves smoothly. TECS takes a rise
           in its minimum at once, past its own rate limit, and lets it down
