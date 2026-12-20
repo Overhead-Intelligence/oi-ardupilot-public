@@ -790,7 +790,9 @@ void Plane::apply_load_factor_pitch_limit(void)
 {
     stall_prot.pitch_cap_deg = 90;
     stall_prot.active &= ~6U;
-    if (!stall_prot.measured_valid || !stall_option_enabled(2)) {
+    if (!stall_prot.measured_valid || !stall_option_enabled(2) || !is_positive(aparm.airspeed_stall)) {
+        // the load the wing can take needs the stall speed: AIRSPEED_MIN is
+        // normally well above it, and would hold the aircraft off AIRSPEED_MIN
         return;
     }
     const float excess = stall_prot.predicted_lf - stall_prot.allowed_lf;
@@ -906,7 +908,7 @@ void Plane::apply_load_factor_roll_limits(void)
     const float allowed_floor = enforce_full_roll_limit ? 1.0f : 1.0f / cosf(radians(25));
     stall_prot.allowed_lf = MAX(stall_prot.available_lf / MAX(g2.stall_lf_margin.get(), 1.0f), allowed_floor);
     float dyn_limit_deg = 90;
-    if (stall_prot.measured_valid && stall_option_enabled(1)) {
+    if (stall_prot.measured_valid && stall_option_enabled(1) && is_positive(aparm.airspeed_stall)) {
         const float excess = MAX(stall_prot.measured_lf / MAX(stall_prot.commanded_lf, 1.0f), 1.0f);
         const float ratio = excess / stall_prot.allowed_lf;
         if (ratio >= 1) {
