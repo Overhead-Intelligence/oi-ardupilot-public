@@ -1406,7 +1406,7 @@ void AP_TECS::update_pitch_throttle(int32_t hgt_dem_cm,
         // @Field: dhdem: climb rate TECS is currently trying to achieve
         // @Field: spdem: True AirSpeed TECS is currently trying to achieve
         // @Field: sp: current estimated True AirSpeed
-        // @Field: dsp: x-axis acceleration estimate ("delta-speed")
+        // @Field: dsp: estimated rate of change of airspeed ("delta-speed"), along the air-relative flight path, or along the X body axis without a velocity and wind estimate
         // @Field: th: throttle output
         // @Field: ph: pitch output
         // @Field: pmin: pitch lower limit

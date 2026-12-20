@@ -67,7 +67,9 @@ public:
         return int32_t(_pitch_dem * 5729.5781f);
     }
 
-    // Rate of change of velocity along X body axis in m/s^2
+    // Rate of change of airspeed in m/s^2: along the air-relative flight
+    // path when the AHRS has a velocity and a wind estimate, otherwise along
+    // the X body axis (as on the ground before a launch)
     float get_VXdot(void) {
         return _vel_dot;
     }
