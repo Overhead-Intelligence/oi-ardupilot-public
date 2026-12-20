@@ -12,3 +12,10 @@ PA0 NAVLED_EN OUTPUT LOW GPIO(50)
 # DroneCAN hardpoint commands reach navlight.cpp through AP_Periph's relay message handler
 define AP_PERIPH_RELAY_ENABLED 1
 define AP_RELAY_ENABLED 1
+
+# ------------------ CAN ----------------------------------
+# CAN_BAUDRATE defaults to 500000, the SkyLord CAN bus the lights sit on (a saved value still
+# wins). Application only: the TBS-L431 bootloader always runs CAN at 1 Mbit/s (AP_Periph hands
+# it the node id and file, not the bus speed), so a CAN update or a recovery needs a 1 Mbit/s
+# bus; on a 500 kbit/s bus use a bench bus or SWD.
+define AP_PERIPH_CAN_BAUDRATE_DEFAULT 500000
