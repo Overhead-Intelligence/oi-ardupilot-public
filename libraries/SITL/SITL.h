@@ -298,6 +298,7 @@ public:
         AP_Float offset; // airspeed sensor offset in m/s
         AP_Float ratio; // airspeed ratios
         AP_Int8  signflip;
+        AP_Float load_k; // m/s the pitot reads low per g of load above 1 g
     };
     AirspeedParm airspeed[AIRSPEED_MAX_SENSORS];
 
