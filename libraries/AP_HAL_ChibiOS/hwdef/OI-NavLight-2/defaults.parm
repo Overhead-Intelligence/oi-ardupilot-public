@@ -1,0 +1,1 @@
+# navlight.cpp drives both LED enables itself (GPIO 50 nav, GPIO 51 strobe); no relay is mapped to them.

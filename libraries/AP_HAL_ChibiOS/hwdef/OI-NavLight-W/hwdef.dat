@@ -1,0 +1,71 @@
+# OI-FLASH-W: white anti-collision strobe
+include ../OI-NavLight/hwdef.inc
+
+# LED driver enable on a timer output, so the LEDs can be dimmed: PA0 = TIM2_CH1, PWM output 1
+# (hal.rcout channel 0) and still GPIO 50. The ILD6150 PWM pin takes up to 25 kHz (datasheet table
+# 6); R2 holds it low until the timer runs.
+undef PA0
+PA0 TIM2_CH1 TIM2 PWM(1) GPIO(50)
+
+# On-board strobe (Tools/AP_Periph/navlight.cpp): a 150 ms flash every 1500 ms (40 per minute, as on
+# the GW / RW boards) from power-up, on the board's own timer, so it never depends on CAN. DroneCAN
+# hardpoint 1 turns it off (0) or on (1). The flight controller's light command sets its
+# brightness, period and flash length.
+define AP_PERIPH_NAVLIGHT_GPIO 50
+define AP_PERIPH_NAVLIGHT_HARDPOINT 1
+define AP_PERIPH_NAVLIGHT_PERIOD_MS 1500
+define AP_PERIPH_NAVLIGHT_ON_MS 150
+
+# Brightness by PWM on output 1 at 4 kHz: the LED current needs about 8 us to ramp to 1 A through
+# L1, so lower duty cycles are not linear, and a camera exposing for less than 250 us can see bands.
+define AP_PERIPH_NAVLIGHT_PWM_CHAN 0
+define AP_PERIPH_NAVLIGHT_PWM_HZ 4000
+
+# Follow mode (a ship beacon's coded flash): while hardpoint 2 keeps getting command 1,
+# the LEDs follow LightsCommand light 0 (ArduPilot's DroneCAN notify LED, so NTF_LED_OVERRIDE 1
+# with Lua or MAVLink LED_CONTROL drives them) instead of strobing, at the commanded brightness (the
+# brightest of red, green and blue). Command 0, or 3 s without a command, returns to the strobe. The
+# LED energy is then held to 30 % of full on average, with bursts of up to 1.5 s at full: no
+# temperature sensor near the LEDs.
+define AP_PERIPH_NAVLIGHT_FOLLOW_HARDPOINT 2
+define AP_PERIPH_NAVLIGHT_LIGHT_ID 0
+define AP_PERIPH_NAVLIGHT_FOLLOW_TIMEOUT_MS 3000
+define AP_PERIPH_NAVLIGHT_FOLLOW_DUTY_PCT 30
+define AP_PERIPH_NAVLIGHT_FOLLOW_BURST_MS 1500
+
+# The MCU's own temperature sensor (ADC1 channel 17, analog pin 253) and VREFINT (ADC1 channel 0,
+# analog pin 254), as on v1b, after the spare PA3 entry below;
+# AnalogIn.cpp adds them to the ADC driver and sets their enable bits, and navlight.cpp turns
+# them into the die temperature with ST's factory calibration.
+define HAL_USE_ADC TRUE
+define STM32_ADC_USE_ADC1 TRUE
+# PA3 is not connected on W v1a (v1b's NTC pin). It is an ADC pin here only so the hwdef generator
+# gives ADC1 its DMA stream; nothing reads it.
+PA3 SPARE_ADC ADC1 SCALE(1)
+define AP_PERIPH_NAVLIGHT_MCU_TEMP 1
+define AP_PERIPH_NAVLIGHT_ADC_EXTRA_PINS { 17, 253, 3.30/4096 }, { 0, 254, 3.30/4096 },
+
+# Reporting, once a second: uavcan.equipment.device.Temperature with device_id 100 x node ID + 2
+# (the MCU, the same numbering as v1b), error flag overheating above 80 C, and the status message,
+# dronecan.protocol.FlexDebug ID 60000 (version 2, as on v1b).
+define AP_PERIPH_NAVLIGHT_REPORT_MS 1000
+define AP_PERIPH_NAVLIGHT_MCU_WARN_C 80
+define AP_PERIPH_NAVLIGHT_FLEXDEBUG_ID 60000
+
+# Heat (the MCU, Y1 and J1 are rated for 85 C): from 85 C the strobe flash is halved until the MCU
+# is back at 80 C, and from 90 C the strobe skips every other flash until 85 C; the strobe is never
+# dimmed or switched off for heat. Follow mode holds the LEDs off from 85 C until 80 C.
+define AP_PERIPH_NAVLIGHT_MCU_SHORT_C 85
+define AP_PERIPH_NAVLIGHT_MCU_SHORT_RESUME_C 80
+define AP_PERIPH_NAVLIGHT_MCU_SLOW_C 90
+define AP_PERIPH_NAVLIGHT_MCU_RESUME_C 85
+define AP_PERIPH_NAVLIGHT_FOLLOW_HOT_C 85
+define AP_PERIPH_NAVLIGHT_FOLLOW_RESUME_C 80
+
+# Flight controller control (navlight.cpp): the light command is
+# dronecan.protocol.FlexDebug ID 60001 from the flight controller's lighting script, used for 3 s
+# after each one. Without it the light follows ArduPilot's NotifyState: disarmed, off; armed and
+# not flying, 15 %; flying, full.
+define AP_PERIPH_NAVLIGHT_CMD_ID 60001
+define AP_PERIPH_NAVLIGHT_TIMEOUT_MS 3000
+define AP_PERIPH_NAVLIGHT_ARMED_STB_PCT 15

@@ -1,0 +1,69 @@
+# OI-FLASH v1b (OI-FLASH-GW-NDAA and OI-FLASH-RW-NDAA): colour nav light + white anti-collision strobe
+# on one board. One firmware for both boards; GW and RW differ only in which colour LEDs are fitted.
+# v1c keeps these pins and uses the same firmware.
+include ../OI-NavLight/hwdef.inc
+# v1b pins (the v1a boards used PA0 for their single driver; PA0 is not connected on v1b)
+#   PA3 NTC_SENSE  <- RT1 10k NTC (B3380) to GND, R24 10k to +3V3, C25 100 nF: board temperature, ADC1 channel 8
+#   PA4 NAVLED_EN  -> U5 + U7 ILD6150 PWM (colour nav, steady),  GPIO 50, DroneCAN hardpoint 0
+#   PA5 STROBE_EN  -> U3 + U6 ILD6150 PWM (white strobe),        TIM2_CH1 PWM output 1, GPIO 51, DroneCAN hardpoint 1
+undef PA0
+PA0 NC INPUT PULLDOWN
+PA4 NAVLED_EN OUTPUT LOW GPIO(50)
+# The strobe enable is a timer output, so the strobe can be dimmed: PA5 = TIM2_CH1, PWM output 1
+# (hal.rcout channel 0), still GPIO 51, driven at 4 kHz (the ILD6150 PWM pin takes up to 25 kHz).
+# PA4 has no general-purpose timer (only LPTIM2), so the colour light keeps navlight.cpp's 100 Hz
+# software PWM in 10 % steps.
+PA5 TIM2_CH1 TIM2 PWM(1) GPIO(51)
+define AP_PERIPH_NAVLIGHT_PWM_CHAN 0
+define AP_PERIPH_NAVLIGHT_PWM_HZ 4000
+define HAL_USE_ADC TRUE
+define STM32_ADC_USE_ADC1 TRUE
+PA3 NTC_SENSE ADC1 SCALE(1)
+# The MCU's own temperature sensor (ADC1 channel 17, analog pin 253) and VREFINT (ADC1 channel 0,
+# analog pin 254), sampled after PA3; AnalogIn.cpp adds these entries to the ADC driver and sets
+# their enable bits. navlight.cpp turns them into the die temperature with the factory calibration.
+define AP_PERIPH_NAVLIGHT_MCU_TEMP 1
+define AP_PERIPH_NAVLIGHT_ADC_EXTRA_PINS { 17, 253, 3.30/4096 }, { 0, 254, 3.30/4096 },
+# On-board strobe (Tools/AP_Periph/navlight.cpp): a 150 ms flash every 1500 ms (40 per minute) from
+# power-up, on the board's own timer, so it never depends on CAN. DroneCAN hardpoint 1 turns it off
+# (0) or on (1). The flight controller's light command sets its brightness, period and flash length.
+define AP_PERIPH_NAVLIGHT_GPIO 51
+define AP_PERIPH_NAVLIGHT_HARDPOINT 1
+define AP_PERIPH_NAVLIGHT_PERIOD_MS 1500
+define AP_PERIPH_NAVLIGHT_ON_MS 150
+# Steady colour nav light (navlight.cpp): DroneCAN hardpoint 0 turns it off (0) or on (1); the
+# flight controller's light command or vehicle state sets its level. Dimmed by RT1 (in the middle of
+# the colour LED square): full brightness up to 70 C, down to 30 % at 90 C, and 30 % from there up;
+# 30 % with a missing or shorted NTC. Never off for heat.
+define AP_PERIPH_NAVLIGHT_NAV_GPIO 50
+define AP_PERIPH_NAVLIGHT_NAV_HARDPOINT 0
+define AP_PERIPH_NAVLIGHT_NTC_ADC_CHANNEL 8
+define AP_PERIPH_NAVLIGHT_DERATE_START_C 70
+define AP_PERIPH_NAVLIGHT_DERATE_FULL_C 90
+define AP_PERIPH_NAVLIGHT_DERATE_MIN_PCT 30
+# MCU temperature protection (the MCU, Y1 and J1 are rated for 85 C): the colour LEDs also follow
+# 100 % at 80 C down to 30 % at 88 C (the lower of the two limits wins). From 85 C the strobe flash
+# is halved (150 ms to 75 ms, which the eye sees as about 64 % as bright for half the heat) until
+# the MCU is back at 80 C, and from 90 C the strobe skips every other flash (20 per minute) until
+# 85 C. RT1 stands in if the MCU sensor reads implausible values. The strobe is never dimmed or
+# switched off for heat.
+define AP_PERIPH_NAVLIGHT_MCU_DERATE_START_C 80
+define AP_PERIPH_NAVLIGHT_MCU_DERATE_FULL_C 88
+define AP_PERIPH_NAVLIGHT_MCU_SHORT_C 85
+define AP_PERIPH_NAVLIGHT_MCU_SHORT_RESUME_C 80
+define AP_PERIPH_NAVLIGHT_MCU_SLOW_C 90
+define AP_PERIPH_NAVLIGHT_MCU_RESUME_C 85
+# Reporting, once a second: uavcan.equipment.device.Temperature (device_id 100 x node ID + 1 = RT1,
+# + 2 = MCU) and the status message, dronecan.protocol.FlexDebug ID 60000 (version 2: temperatures,
+# what the light shows, and its strobe phase for the other lights' sync).
+define AP_PERIPH_NAVLIGHT_REPORT_MS 1000
+define AP_PERIPH_NAVLIGHT_FLEXDEBUG_ID 60000
+# Flight controller control (navlight.cpp): the light command is
+# dronecan.protocol.FlexDebug ID 60001 from the flight controller's lighting script, used for 3 s
+# after each one. Without it the light follows ArduPilot's NotifyState: disarmed, strobe off and
+# colour 10 %; armed and not flying, strobe 15 % and colour 30 %; flying, both full.
+define AP_PERIPH_NAVLIGHT_CMD_ID 60001
+define AP_PERIPH_NAVLIGHT_TIMEOUT_MS 3000
+define AP_PERIPH_NAVLIGHT_DISARM_COL_PCT 10
+define AP_PERIPH_NAVLIGHT_ARMED_STB_PCT 15
+define AP_PERIPH_NAVLIGHT_ARMED_COL_PCT 30
