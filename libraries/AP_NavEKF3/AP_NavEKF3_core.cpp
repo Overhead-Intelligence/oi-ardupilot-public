@@ -604,6 +604,128 @@ bool NavEKF3_core::InitialiseFilterBootstrap(void)
     return false;
 }
 
+#if AP_AHRS_EKF_RESET_ENABLED
+/*
+  Restart the filter in forward flight after its states have gone wrong.
+
+  InitialiseFilterBootstrap() can't do this: it takes roll and pitch from one accelerometer
+  sample, which is only valid at constant velocity, it starts from zero velocity and it
+  refuses to start a plane without a GPS fix. Here the attitude comes from the caller and the
+  velocity from the airspeed along that attitude, with the wind unknown. The horizontal
+  position is kept but given a large uncertainty, so the next position measurement sets it.
+ */
+bool NavEKF3_core::realignInFlight(const QuaternionF &attitude, ftype trueAirspeed, ftype velD)
+{
+    if (!statesInitialised || !assume_zero_sideslip()) {
+        return false;
+    }
+
+    // Rotate the output history and the states by the attitude error seen now. The rotation between
+    // the fusion time horizon and now comes from the gyros, so it is right even if the attitude is not.
+    const QuaternionF correction = attitude * outputDataNew.quat.inverse();
+    for (uint8_t i=0; i<imu_buffer_length; i++) {
+        storedOutput[i].quat = correction * storedOutput[i].quat;
+        storedOutput[i].quat.normalize();
+    }
+    outputDataDelayed.quat = correction * outputDataDelayed.quat;
+    outputDataDelayed.quat.normalize();
+    outputDataNew.quat = attitude;
+
+    // this also clears the compass data buffer. It resets the attitude states, which are set below
+    InitialiseVariablesMag();
+    stateStruct.quat = outputDataDelayed.quat;
+    quatAtLastMagReset = stateStruct.quat;
+    prevQuatMagReset = stateStruct.quat;
+    stateStruct.quat.inverse().rotation_matrix(prevTnb);
+
+    // the biases, wind and body magnetic field absorbed whatever went wrong
+    stateStruct.gyro_bias.zero();
+    stateStruct.accel_bias.zero();
+    stateStruct.wind_vel.zero();
+    stateStruct.body_magfield.zero();
+
+    // velocity from the airspeed along the body x axis, in still air
+    Matrix3F Tbn;
+    stateStruct.quat.rotation_matrix(Tbn);
+    Vector2F heading(Tbn.a.x, Tbn.b.x);
+    if (heading.length() > 0.1f) {
+        heading.normalize();
+    }
+    velD = constrain_ftype(velD, -0.7f * trueAirspeed, 0.7f * trueAirspeed);
+    stateStruct.velocity.xy() = heading * sqrtF(sq(trueAirspeed) - sq(velD));
+    stateStruct.velocity.z = velD;
+
+    CovarianceInit();
+
+    // the tilt is good to a few degrees. The heading is the compass without the corrections that
+    // were learned in flight, so let position measurements move it
+    Vector3F attitudeVar(sq(radians(5.0f)), sq(radians(5.0f)), sq(radians(20.0f)));
+    CovariancePrediction(&attitudeVar);
+
+    // The wind is unknown, and the same unknown is in the velocity: ground speed = air speed + wind.
+    // Correlating them lets position measurements correct both without disturbing the attitude.
+    const ftype windVar = sq(ftype(10.0f));
+    const ftype velVar = windVar + sq(0.1f * trueAirspeed);
+    for (uint8_t i=0; i<2; i++) {
+        Pmut[4+i][4+i] = velVar;
+        Pmut[22+i][22+i] = windVar;
+        Pmut[4+i][22+i] = Pmut[22+i][4+i] = windVar;
+        Pmut[7+i][7+i] = sq(ftype(500.0f));
+    }
+    inhibitWindStates = false;
+    windStatesAligned = true;
+
+    // copy the velocity to the output observer and clear its tracking errors
+    for (uint8_t i=0; i<imu_buffer_length; i++) {
+        storedOutput[i].velocity = stateStruct.velocity;
+    }
+    outputDataNew.velocity = stateStruct.velocity;
+    outputDataDelayed.velocity = stateStruct.velocity;
+    vertCompFiltState.vel = stateStruct.velocity.z;
+    delAngCorrection.zero();
+    velErrintegral.zero();
+    posErrintegral.zero();
+    ResetHeight();
+    stateStruct.velocity.z = velD;
+
+    tiltAlignComplete = true;
+    yawAlignComplete = true;
+    finalInflightYawInit = true;
+
+    // start the airspeed consistency checks again. A position that went bad must not hold off a good one
+    tasTimeout = false;
+    lastTasPassTime_ms = imuSampleTime_ms;
+#if EK3_FEATURE_EXTERNAL_POSITION_FUSION
+    lastSetlatLngPassTime_ms = 0;
+#endif
+#if EK3_FEATURE_SETWIND
+    lastExtWindVelSet_ms = 0;
+#endif
+
+    // airspeed alone is enough to carry on from here
+    PV_AidingMode = AID_ABSOLUTE;
+
+    // with GPS in use, take the velocity and position from it now. Does nothing to them without
+    if (imuSampleTime_ms - lastTimeGpsReceived_ms < 250 &&
+        frontend->sources.getVelXYSource(core_index) == AP_NavEKF_Source::SourceXY::GPS) {
+        const Vector2F airVel = stateStruct.velocity.xy();
+        ResetVelocity(resetDataSource::GPS);
+        ResetPosition(resetDataSource::GPS);
+        stateStruct.wind_vel = stateStruct.velocity.xy() - airVel;
+        Pmut[22][22] = Pmut[23][23] = P[4][4] + sq(0.1f * trueAirspeed);
+    }
+
+    updateStateIndexLim();
+
+    // tell the controllers that the yaw stepped
+    yawResetCount++;
+    recordYawResetsCompleted();
+
+    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "EKF3 IMU%u restarted in flight",(unsigned)imu_index);
+    return true;
+}
+#endif  // AP_AHRS_EKF_RESET_ENABLED
+
 // initialise the covariance matrix
 void NavEKF3_core::CovarianceInit()
 {

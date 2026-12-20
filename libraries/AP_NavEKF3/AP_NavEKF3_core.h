@@ -25,6 +25,7 @@
 #endif
 
 #include "AP_NavEKF3_feature.h"
+#include <AP_AHRS/AP_AHRS_config.h>
 #include <AP_Common/Location.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Math/vectorN.h>
@@ -503,6 +504,11 @@ public:
 
     // return true if states have been initialised by a bootstrap alignment
     bool isStatesInitialised(void) const { return statesInitialised; }
+
+#if AP_AHRS_EKF_RESET_ENABLED
+    // restart the filter in forward flight from an attitude and airspeed that do not depend on it
+    bool realignInFlight(const QuaternionF &attitude, ftype trueAirspeed, ftype velD);
+#endif
 
 private:
     EKFGSF_yaw *yawEstimator;

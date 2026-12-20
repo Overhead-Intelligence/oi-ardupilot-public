@@ -1995,6 +1995,22 @@ const EKFGSF_yaw *NavEKF3::get_yawEstimator(void) const
     return nullptr;
 }
 
+#if AP_AHRS_EKF_RESET_ENABLED
+bool NavEKF3::realignInFlight(const Quaternion &attitude, float trueAirspeed, float velD)
+{
+    if (!core) {
+        return false;
+    }
+    bool ret = true;
+    for (uint8_t i=0; i<num_cores; i++) {
+        ret &= core[i].realignInFlight(attitude.toftype(), trueAirspeed, velD);
+    }
+    // the lanes start again as equals
+    resetCoreErrors();
+    return ret;
+}
+#endif  // AP_AHRS_EKF_RESET_ENABLED
+
 // Do a reset and bootstrap alignment of all EKF cores
 // return true if successful for all cores
 // When on the ground and stationary, gyros are recalibrated first so

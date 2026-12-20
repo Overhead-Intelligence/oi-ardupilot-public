@@ -2068,6 +2068,33 @@ bool AP_AHRS::reset_configured_backend(void)
 
     return false;
 }
+
+bool AP_AHRS::restart_configured_backend_in_flight(void)
+{
+#if AP_AHRS_NAVEKF3_ENABLED && AP_AHRS_DCM_ENABLED && AP_AIRSPEED_ENABLED
+    // EKF3 only has to be running. It is restarted even if another estimator is flying
+    // the vehicle, so that one can switch away from a bad EKF and come back to a good one.
+    // DCM runs all the time and shares nothing with the EKF but the sensors
+    Quaternion attitude;
+    if (!dcm_estimates.healthy || !dcm_estimates.get_quaternion(attitude)) {
+        return false;
+    }
+    const AP_Airspeed &airspeed = AP::airspeed();
+    if (!airspeed.healthy() || !airspeed.use()) {
+        return false;
+    }
+    const float tas = airspeed.get_airspeed() * get_EAS2TAS();
+    if (tas < 8.0f) {
+        // not in forward flight
+        return false;
+    }
+    // the EKF works in the autopilot frame, the estimate is in the vehicle frame
+    attitude.rotate(get_trim());
+    return ekf3.EKF3.realignInFlight(attitude, tas, -AP::baro().get_climb_rate());
+#else
+    return false;
+#endif
+}
 #endif  // AP_AHRS_EKF_RESET_ENABLED
 
 // set position, velocity and yaw sources to either 0=primary, 1=secondary, 2=tertiary

@@ -1948,10 +1948,12 @@ bool RC_Channel::do_aux_function(const AuxFuncTrigger &trigger)
 #if AP_AHRS_EKF_RESET_ENABLED
     case AUX_FUNC::EKF_RESET:
         if (ch_flag == AuxSwitchPos::HIGH) {
-            // only allowed while disarmed - resetting the EKF in flight would
-            // discard the in-flight state estimate
+            // the bootstrap reset is only for a vehicle that is still. In forward
+            // flight the filter is restarted from DCM and the airspeed instead
             if (hal.util->get_soft_armed()) {
-                GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "EKF reset ignored: vehicle armed");
+                if (!AP::ahrs().restart_configured_backend_in_flight()) {
+                    GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "EKF restart refused: needs airspeed and DCM");
+                }
             } else if (AP::ahrs().reset_configured_backend()) {
                 GCS_SEND_TEXT(MAV_SEVERITY_INFO, "EKF bootstrap reset performed");
             } else {
