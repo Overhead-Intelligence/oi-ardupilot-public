@@ -600,6 +600,7 @@ public:
     AP_Int8 stall_options;
     AP_Float stall_lf_margin;
     AP_Float stall_aspd_xc;
+    AP_Float stall_gust_k;
 };
 
 extern const AP_Param::Info var_info[];

@@ -705,6 +705,43 @@ void Plane::update_load_factor(void)
         aerodynamic_load_factor = MAX(aerodynamic_load_factor, stall_prot.sustained_lf);
     }
 
+    /*
+      gust margin (STALL_GUST_K): a gust changes the angle of attack in a
+      few hundredths of a second, faster than any control loop, so in rough
+      air the only protection is speed. Raise the minimum airspeed TECS holds
+      by the measured bumpiness: AIRSPEED_STALL x sqrt(load + K x bumpiness),
+      never above AIRSPEED_MAX. Only TECS gets it; the roll limits do not
+     */
+    const uint32_t now_ms = AP_HAL::millis();
+    const float dt = (now_ms - stall_prot.last_tecs_ms) * 0.001f;
+    stall_prot.last_tecs_ms = now_ms;
+    stall_prot.tecs_lf = aerodynamic_load_factor;
+    if (stall_prot.measured_valid && stall_option_enabled(0) && is_positive(aparm.airspeed_stall)) {
+        const float vs = aparm.airspeed_stall;
+        float lf = aerodynamic_load_factor;
+        if (is_positive(g2.stall_gust_k)) {
+            const float lf_max = sq(float(aparm.airspeed_max.get()) / vs);
+            lf = MAX(aerodynamic_load_factor, MIN(lf + g2.stall_gust_k * stall_prot.gust_size, lf_max));
+        }
+        /*
+          give TECS a minimum airspeed that moves smoothly. TECS takes a rise
+          in its minimum at once, past its own rate limit, and lets it down
+          at its rate limit, so a minimum that jitters in rough air biases its
+          speed-rate demand: it then carries extra speed and height. Up at
+          0.5 m/s/s (under TECS's own limit), down at 0.1 m/s/s
+         */
+        const float v_target = vs * sqrtf(MAX(lf, 0.01f));
+        if (dt <= 0 || dt > 0.5f || !is_positive(stall_prot.tecs_vmin)) {
+            stall_prot.tecs_vmin = v_target;
+        } else {
+            stall_prot.tecs_vmin += constrain_float(v_target - stall_prot.tecs_vmin, -0.1f * dt, 0.5f * dt);
+        }
+        stall_prot.tecs_lf = sq(stall_prot.tecs_vmin / vs);
+    } else if (is_positive(aparm.airspeed_stall)) {
+        // follow along, so taking over later is smooth
+        stall_prot.tecs_vmin = aparm.airspeed_stall * sqrtf(MAX(aerodynamic_load_factor, 0.01f));
+    }
+
     apply_load_factor_roll_limits();
 }
 
@@ -731,6 +768,7 @@ void Plane::update_measured_load_factor(void)
         stall_prot.measured_lf = n_raw;
         stall_prot.measured_lf_rate = 0;
         stall_prot.sustained_lf = n_raw;
+        stall_prot.fast_lf = n_raw;
     } else {
         // 2 Hz low pass: fast enough to see a pull-up, slow enough to reject gust spikes
         const float prev = stall_prot.measured_lf;
@@ -739,6 +777,8 @@ void Plane::update_measured_load_factor(void)
         stall_prot.measured_lf_rate += calc_lowpass_alpha_dt(dt, 5.0f) * (rate - stall_prot.measured_lf_rate);
         // 0.5 Hz: a sustained turn or pull-up, not the gusts of rough air
         stall_prot.sustained_lf += calc_lowpass_alpha_dt(dt, 0.5f) * (n_raw - stall_prot.sustained_lf);
+        // 4 Hz: keeps the gusts, drops vibration
+        stall_prot.fast_lf += calc_lowpass_alpha_dt(dt, 4.0f) * (n_raw - stall_prot.fast_lf);
     }
     // a roll-in or a pitch transient can take the wing from a safe load to
     // the stall in a few tenths of a second, faster than the filter. For the
@@ -760,7 +800,26 @@ void Plane::update_measured_load_factor(void)
         }
     }
 #endif
+    if (valid && !stall_prot.measured_valid) {
+        stall_prot.valid_since_ms = now_ms;
+    }
     stall_prot.measured_valid = valid;
+
+    /*
+      bumpiness for the gust margin: the 0.5 to 4 Hz part of the load factor
+      (the turn's own load is slower, vibration faster), as a running size
+      that rises within 2 s and falls over 20 s, because rough air comes in
+      patches. Counted only while the wing carries the aircraft, from 3 s
+      after it starts to, so a transition's own load change is not counted;
+      held otherwise
+     */
+    if (valid && now_ms - stall_prot.valid_since_ms > 3000 && dt > 0 && dt <= 0.5f) {
+        const float jolt_sq = sq(stall_prot.fast_lf - stall_prot.sustained_lf);
+        float size_sq = sq(stall_prot.gust_size);
+        const float tau = jolt_sq > size_sq ? 2.0f : 20.0f;
+        size_sq += (1.0f - expf(-dt / tau)) * (jolt_sq - size_sq);
+        stall_prot.gust_size = sqrtf(MAX(size_sq, 0.0f));
+    }
 }
 
 /*

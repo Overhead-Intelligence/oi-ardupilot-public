@@ -1303,6 +1303,14 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("STALL_ASPD_XC", 62, ParametersG2, stall_aspd_xc, 6.0f),
 
+    // @Param: STALL_GUST_K
+    // @DisplayName: Gust margin
+    // @Description: With STALL_PREVENTION on and STALL_OPTIONS bit 0, the minimum airspeed also rises in rough air, so a gust's jump in angle of attack does not reach the stall: TECS gets AIRSPEED_STALL x sqrt(load + STALL_GUST_K x bumpiness). Bumpiness is a running size of the 0.5 to 4 Hz part of the measured load factor, in g, that rises within 2 s and falls over 20 s, counted only while the wing carries the aircraft. In calm air it adds little and the minimum stays below cruise; it never asks for more than AIRSPEED_MAX. Needs AIRSPEED_STALL. 0 disables it.
+    // @Range: 0 5
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("STALL_GUST_K", 63, ParametersG2, stall_gust_k, 3.0f),
+
     AP_GROUPEND
 };
 

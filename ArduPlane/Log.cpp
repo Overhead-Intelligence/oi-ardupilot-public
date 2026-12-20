@@ -125,25 +125,29 @@ void Plane::Log_Write_Control_Tuning()
 // @Field: NMeas: measured load factor, filtered
 // @Field: NSus: measured load factor at 0.5 Hz, raises the minimum airspeed
 // @Field: NPred: measured load factor 0.2 s ahead while it rises, used by the pitch limit
+// @Field: Gust: bumpiness, running size of the 0.5 to 4 Hz load factor
+// @Field: NTecs: load factor given to TECS for its minimum airspeed, with the gust margin
 // @Field: V: measured load factor usable (wing-borne flight)
-// @Field: Aspd: equivalent airspeed used for the available load
-// @Field: NAvail: available load factor, (Aspd/AIRSPEED_STALL)^2
-// @Field: NAllow: allowed load factor, NAvail/STALL_LF_MARGIN with a floor
-// @Field: RLim: dynamic roll limit
-// @Field: PCap: pitch demand cap, 90 when none
+// @Field: As: equivalent airspeed used for the available load
+// @Field: NAv: available load factor, (As/AIRSPEED_STALL)^2
+// @Field: NAl: allowed load factor, NAv/STALL_LF_MARGIN with a floor
+// @Field: RL: dynamic roll limit
+// @Field: PC: pitch demand cap, 90 when none
 // @Field: Act: active limits, bit 0 roll, bit 1 pitch, bit 2 pitch limit passed to TECS
 void Plane::Log_Write_Stall_Protection()
 {
     if (!aparm.stall_prevention || g2.stall_options.get() == 0) {
         return;
     }
-    AP::logger().WriteStreaming("STLP", "TimeUS,NCmd,NMeas,NSus,NPred,V,Aspd,NAvail,NAllow,RLim,PCap,Act",
-                                "s-----n--dd-", "F-----0--00-", "QffffBfffffB",
+    AP::logger().WriteStreaming("STLP", "TimeUS,NCmd,NMeas,NSus,NPred,Gust,NTecs,V,As,NAv,NAl,RL,PC,Act",
+                                "s-------n--dd-", "F-------0--00-", "QffffffBfffffB",
                                 AP_HAL::micros64(),
                                 stall_prot.commanded_lf,
                                 stall_prot.measured_lf,
                                 stall_prot.sustained_lf,
                                 stall_prot.predicted_lf,
+                                stall_prot.gust_size,
+                                stall_prot.tecs_lf,
                                 uint8_t(stall_prot.measured_valid),
                                 stall_prot.airspeed,
                                 stall_prot.available_lf,

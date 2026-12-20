@@ -677,7 +677,7 @@ void Plane::update_alt()
                                                  get_takeoff_pitch_min_cd(),
                                                  throttle_nudge,
                                                  tecs_hgt_afe(),
-                                                 aerodynamic_load_factor,
+                                                 stall_prot.tecs_lf,
                                                  g.pitch_trim.get());
     }
 }

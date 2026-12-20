@@ -682,6 +682,12 @@ private:
         float measured_lf = 1.0f;    // filtered load factor from the body Z accelerometer
         float measured_lf_rate;      // its rate of change, 1/s, filtered
         float sustained_lf = 1.0f;   // measured load factor at 0.5 Hz, for the minimum airspeed
+        float fast_lf = 1.0f;        // measured load factor at 4 Hz, for the gust measure
+        float gust_size;             // running size of the 0.5 to 4 Hz load (bumpiness): up in 2 s, down over 20 s
+        uint32_t valid_since_ms;     // when measured_valid last became true
+        float tecs_lf = 1.0f;        // load factor given to TECS for its minimum airspeed, with the gust margin
+        float tecs_vmin;             // minimum airspeed (EAS) given to TECS, moved smoothly
+        uint32_t last_tecs_ms;
         float predicted_lf = 1.0f;   // measured_lf 0.2 s ahead while it rises, for the pitch limit
         bool measured_valid;         // measured_lf is usable: the wing carries the aircraft
         uint32_t last_update_ms;
