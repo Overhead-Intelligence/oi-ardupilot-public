@@ -70,7 +70,11 @@ using namespace ChibiOS;
   scaling table between ADC count and actual input voltage, to account
   for voltage dividers on the board.
  */
-const AnalogIn::pin_info AnalogIn::pin_config[] = { HAL_ANALOG_PINS };
+#ifndef AP_PERIPH_NAVLIGHT_ADC_EXTRA_PINS
+// OI nav light: ADC1 entries for internal channels, after the hwdef's own pins (navlight.cpp)
+#define AP_PERIPH_NAVLIGHT_ADC_EXTRA_PINS
+#endif
+const AnalogIn::pin_info AnalogIn::pin_config[] = { HAL_ANALOG_PINS AP_PERIPH_NAVLIGHT_ADC_EXTRA_PINS };
 
 #ifdef HAL_ANALOG2_PINS
     const AnalogIn::pin_info AnalogIn::pin_config_2[] = { HAL_ANALOG2_PINS };
@@ -547,6 +551,14 @@ void AnalogIn::setup_adc(uint8_t index)
 #endif
 
     adcStart(adcp, NULL);
+#ifdef AP_PERIPH_NAVLIGHT_MCU_TEMP
+    // OI nav light (navlight.cpp): enable the STM32L4's temperature sensor (ADC1 channel 17) and
+    // VREFINT (channel 0). adcStartConversion() leaves CCR alone when the ADC is not in dual mode.
+    if (index == 0) {
+        adcSTM32EnableTS(&ADCD1);
+        adcSTM32EnableVREF(&ADCD1);
+    }
+#endif
 #if HAL_WITH_MCU_MONITORING
     if (index == 2) {
         adcSTM32EnableVREF(&ADCD3);
