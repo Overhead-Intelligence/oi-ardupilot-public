@@ -676,6 +676,24 @@ private:
     // a smoothed airspeed estimate, used for limiting roll angle
     float smoothed_airspeed;
 
+    // accelerated stall protection (STALL_OPTIONS), see Attitude.cpp
+    struct {
+        float commanded_lf = 1.0f;   // load factor from the demanded bank, 1/cos(nav_roll)
+        float measured_lf = 1.0f;    // filtered load factor from the body Z accelerometer
+        float measured_lf_rate;      // its rate of change, 1/s, filtered
+        float sustained_lf = 1.0f;   // measured load factor at 0.5 Hz, for the minimum airspeed
+        float predicted_lf = 1.0f;   // measured_lf 0.2 s ahead while it rises, for the pitch limit
+        bool measured_valid;         // measured_lf is usable: the wing carries the aircraft
+        uint32_t last_update_ms;
+        uint32_t last_roll_ms;
+        float airspeed;              // EAS used for the available load
+        float available_lf = 1.0f;   // (airspeed / stall speed)^2
+        float allowed_lf = 1.0f;     // available_lf / STALL_LF_MARGIN, with a floor
+        float roll_limit_deg = 90;   // dynamic roll limit, rate limited on the way back up
+        float pitch_cap_deg = 90;    // pitch demand cap from excess load, 90 = none
+        uint8_t active;              // bit 0 roll limit active, bit 1 pitch cap active
+    } stall_prot;
+
     // Mission library
     AP_Mission mission{
             FUNCTOR_BIND_MEMBER(&Plane::start_command_callback, bool, const AP_Mission::Mission_Command &),
@@ -890,6 +908,10 @@ private:
     void adjust_nav_pitch_throttle(void);
     void update_load_factor(void);
     void apply_load_factor_roll_limits(void);
+    void update_measured_load_factor(void);
+    float stall_margin_airspeed(void) const;
+    void apply_load_factor_pitch_limit(void);
+    bool stall_option_enabled(uint8_t bit) const;
     void adjust_altitude_target();
     void setup_alt_slope(void);
     int32_t get_RTL_altitude_cm() const;
@@ -952,6 +974,7 @@ private:
     void Log_Write_FullRate(void);
     void Log_Write_Attitude(void);
     void Log_Write_Control_Tuning();
+    void Log_Write_Stall_Protection();
     void Log_Write_OFG_Guided();
     void Log_Write_Guided(void);
     void Log_Write_Nav_Tuning();

@@ -595,6 +595,11 @@ public:
 #if AP_PLANE_SYSTEMID_ENABLED
     AP_SystemID systemid;
 #endif
+
+    // accelerated stall protection (OI)
+    AP_Int8 stall_options;
+    AP_Float stall_lf_margin;
+    AP_Float stall_aspd_xc;
 };
 
 extern const AP_Param::Info var_info[];

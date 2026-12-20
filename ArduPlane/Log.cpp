@@ -118,6 +118,41 @@ void Plane::Log_Write_Control_Tuning()
     logger.WriteBlock(&pkt, sizeof(pkt));
 }
 
+// @LoggerMessage: STLP
+// @Description: Accelerated stall protection (STALL_OPTIONS)
+// @Field: TimeUS: Time since system startup
+// @Field: NCmd: load factor from the demanded bank
+// @Field: NMeas: measured load factor, filtered
+// @Field: NSus: measured load factor at 0.5 Hz, raises the minimum airspeed
+// @Field: NPred: measured load factor 0.2 s ahead while it rises, used by the pitch limit
+// @Field: V: measured load factor usable (wing-borne flight)
+// @Field: Aspd: equivalent airspeed used for the available load
+// @Field: NAvail: available load factor, (Aspd/AIRSPEED_STALL)^2
+// @Field: NAllow: allowed load factor, NAvail/STALL_LF_MARGIN with a floor
+// @Field: RLim: dynamic roll limit
+// @Field: PCap: pitch demand cap, 90 when none
+// @Field: Act: active limits, bit 0 roll, bit 1 pitch, bit 2 pitch limit passed to TECS
+void Plane::Log_Write_Stall_Protection()
+{
+    if (!aparm.stall_prevention || g2.stall_options.get() == 0) {
+        return;
+    }
+    AP::logger().WriteStreaming("STLP", "TimeUS,NCmd,NMeas,NSus,NPred,V,Aspd,NAvail,NAllow,RLim,PCap,Act",
+                                "s-----n--dd-", "F-----0--00-", "QffffBfffffB",
+                                AP_HAL::micros64(),
+                                stall_prot.commanded_lf,
+                                stall_prot.measured_lf,
+                                stall_prot.sustained_lf,
+                                stall_prot.predicted_lf,
+                                uint8_t(stall_prot.measured_valid),
+                                stall_prot.airspeed,
+                                stall_prot.available_lf,
+                                stall_prot.allowed_lf,
+                                stall_prot.roll_limit_deg,
+                                stall_prot.pitch_cap_deg,
+                                stall_prot.active);
+}
+
 #if AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
 struct PACKED log_OFG_Guided {
     LOG_PACKET_HEADER;
