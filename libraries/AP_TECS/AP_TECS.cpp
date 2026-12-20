@@ -388,9 +388,16 @@ void AP_TECS::_update_speed(float DT)
         _vel_dot_lpf = _vel_dot;
     } else {
         Vector3f vel_NED, vel_wind_NED;
-        if (_ahrs.get_velocity_NED(vel_NED) && _ahrs.wind_estimate(vel_wind_NED)) {
-            // Calculate a wind relative flight path unit vector
-            Vector3f flight_path_NED = (vel_NED - vel_wind_NED);
+        bool have_flight_path = _ahrs.get_velocity_NED(vel_NED) && _ahrs.wind_estimate(vel_wind_NED);
+        Vector3f flight_path_NED;
+        if (have_flight_path) {
+            // Calculate a wind relative flight path vector
+            flight_path_NED = vel_NED - vel_wind_NED;
+            // its direction means nothing at very low speed, and it can't
+            // be normalised at zero
+            have_flight_path = flight_path_NED.length() > 1.0f;
+        }
+        if (have_flight_path) {
             flight_path_NED.normalize();
             // Get rate of change of velocity vector along wind relative flight path
             Vector3f vel_dot_NED = _ahrs.get_accel_ef();
