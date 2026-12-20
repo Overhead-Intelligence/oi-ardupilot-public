@@ -730,6 +730,121 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("flying home")
         self.fly_home_land_and_disarm()
 
+    def _accel_stall_sample(self, duration, stall_speed, rc_steps=None, step_period=None):
+        '''sample for duration seconds, optionally stepping the RC inputs
+        through rc_steps every step_period seconds. Returns the peak of the
+        load factor over the load available at the airspeed,
+        n / (airspeed / stall_speed)^2, the lowest demanded bank and the
+        peak bank overshoot'''
+        peak_ratio = 0
+        min_nav_roll = 999
+        peak_overshoot = 0
+        nav_roll = None
+        airspeed = None
+        tstart = self.get_sim_time()
+        step = -1
+        while True:
+            now = self.get_sim_time_cached()
+            if now - tstart > duration:
+                break
+            if rc_steps is not None:
+                want = int((now - tstart) / step_period) % len(rc_steps)
+                if want != step:
+                    step = want
+                    self.set_rc_from_map(rc_steps[step], quiet=True)
+            m = self.mav.recv_match(type=['SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD'],
+                                    blocking=True, timeout=1)
+            if m is None:
+                continue
+            t = m.get_type()
+            if t == 'VFR_HUD':
+                airspeed = m.airspeed
+            elif t == 'SCALED_IMU' and airspeed is not None and airspeed > 5:
+                n = -m.zacc * 0.001
+                peak_ratio = max(peak_ratio, n / (airspeed / stall_speed)**2)
+            elif t == 'NAV_CONTROLLER_OUTPUT':
+                nav_roll = m.nav_roll
+                if now - tstart > 1:
+                    min_nav_roll = min(min_nav_roll, abs(m.nav_roll))
+            elif t == 'ATTITUDE' and nav_roll is not None and now - tstart > 1:
+                roll = math.degrees(m.roll)
+                if roll * nav_roll > 0:
+                    peak_overshoot = max(peak_overshoot, abs(roll) - abs(nav_roll))
+        return peak_ratio, min_nav_roll, peak_overshoot
+
+    def AcceleratedStallProtection(self):
+        '''stall prevention with the measured load factor: bank overshoots and a pull in a bank'''
+        stall_speed = 13
+        self.set_parameters({
+            "STALL_PREVENTION": 1,
+            "ROLL_LIMIT_DEG": 45,
+            "AIRSPEED_CRUISE": 16,
+            "AIRSPEED_MIN": 14,
+            "AIRSPEED_STALL": stall_speed,
+        })
+        for msg in 'SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD':
+            self.set_message_rate_hz(msg, 25)
+        self.takeoff(alt=200)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+
+        def settle():
+            # level off and hold height between segments
+            self.set_rc_from_map({1: 1500, 2: 1500})
+            self.change_mode('LOITER')
+            self.delay_sim_time(20)
+            self.change_mode('FBWB')
+            self.delay_sim_time(5)
+
+        results = {}
+        for options in (0, 15):
+            self.set_parameter("STALL_OPTIONS", options)
+
+            self.start_subtest("bank overshoot, STALL_OPTIONS=%u" % options)
+            settle()
+            self.context_push()
+            # an underdamped roll loop: each full-stick reversal overshoots
+            # the demanded bank, as seen in flight by 5 to 15 degrees
+            self.set_parameters({
+                "RLL2SRV_TCONST": 0.2,
+                "RLL2SRV_RMAX": 0,
+                "RLL_RATE_FF": 1.0,
+                "RLL_RATE_I": 0.8,
+                "RLL_RATE_IMAX": 1,
+            })
+            overshoot = self._accel_stall_sample(
+                24, stall_speed,
+                rc_steps=[{1: 1000}, {1: 2000}],
+                step_period=4)
+            self.context_pop()
+
+            self.start_subtest("pull in a bank, STALL_OPTIONS=%u" % options)
+            settle()
+            # full right roll, and full up elevator for a climb: TECS pulls
+            # more than the 45 degree bank needs
+            self.set_rc_from_map({1: 2000, 2: 1000})
+            pull = self._accel_stall_sample(5, stall_speed)
+
+            results[options] = (overshoot, pull)
+            self.progress("STALL_OPTIONS=%u: reversals peak load/available %.2f, peak overshoot %.0f deg; "
+                          "pull peak load/available %.2f, lowest demanded bank %.0f deg" %
+                          (options, overshoot[0], overshoot[2], pull[0], pull[1]))
+
+        settle()
+        (over0, pull0), (over1, pull1) = results[0], results[15]
+        if over0[2] < 5:
+            raise NotAchievedException("test setup: no bank overshoot without protection (%.0f deg)" % over0[2])
+        if over1[0] > over0[0] - 0.1:
+            raise NotAchievedException("protection did not reduce the load in bank overshoots (%.2f vs %.2f)" %
+                                       (over1[0], over0[0]))
+        if pull1[0] > pull0[0] - 0.1:
+            raise NotAchievedException("protection did not reduce the load in a pull (%.2f vs %.2f)" %
+                                       (pull1[0], pull0[0]))
+        if pull1[1] < 24:
+            raise NotAchievedException("dynamic roll limit went below its 25 degree floor (%.0f)" % pull1[1])
+
+        self.assert_current_onboard_log_contains_message("STLP")
+        self.fly_home_land_and_disarm()
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -8078,6 +8193,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.MAV_CMD_NAV_LOITER_TURNS,
             self.MAV_CMD_NAV_LOITER_TO_ALT,
             self.DeepStall,
+            self.AcceleratedStallProtection,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,
