@@ -6758,6 +6758,58 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.drain_mav()
         self.assert_servo_channel_value(3, servo_min)
 
+    def TECSSpeedDerivative(self):
+        '''TECS rate of change of airspeed has no bias in a steep banked turn'''
+        self.set_parameters({
+            "ROLL_LIMIT_DEG": 55,
+            "WP_LOITER_RAD": 60,
+            "SIM_WIND_SPD": 6,
+            "SIM_WIND_DIR": 45,
+        })
+        self.takeoff(alt=120)
+        self.change_mode('LOITER')
+        # settle into the orbit and let the wind estimate converge
+        self.delay_sim_time(60)
+        start_us = self.assert_receive_message('SYSTEM_TIME').time_boot_ms * 1000
+        self.delay_sim_time(120)
+        end_us = self.assert_receive_message('SYSTEM_TIME').time_boot_ms * 1000
+        self.set_parameter("WP_LOITER_RAD", 100)
+        self.fly_home_land_and_disarm()
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        dsp = []
+        speed = []
+        bank = []
+        while True:
+            m = dfreader.recv_match(type=['TECS', 'ATT'])
+            if m is None:
+                break
+            if m.TimeUS < start_us or m.TimeUS > end_us:
+                continue
+            if m.get_type() == 'TECS':
+                dsp.append(m.dsp)
+                speed.append(m.sp)
+            else:
+                bank.append(abs(m.Roll))
+        if len(dsp) < 500 or len(bank) < 500:
+            raise NotAchievedException("too few TECS (%u) or ATT (%u) samples in the log" % (len(dsp), len(bank)))
+        mean_bank = sum(bank) / len(bank)
+        if mean_bank < 30:
+            raise NotAchievedException("test setup: mean bank %.0f deg is too shallow to show the bias" % mean_bank)
+        # over whole orbits the airspeed ends where it started, so the mean
+        # rate of change of airspeed is the net change over the duration. In
+        # a loaded turn the body X axis sits at an angle of attack to the
+        # flight path, and an estimate taken along it reads part of the turn's
+        # acceleration as airspeed being gained
+        n = len(speed) // 20
+        mean_rate = (sum(speed[-n:]) - sum(speed[:n])) / n / ((end_us - start_us) * 1.0e-6)
+        bias = sum(dsp) / len(dsp) - mean_rate
+        self.progress("mean bank %.0f deg, mean TECS dsp %.2f m/s/s, mean airspeed rate %.2f m/s/s, bias %.2f m/s/s" %
+                      (mean_bank, sum(dsp) / len(dsp), mean_rate, bias))
+        if abs(bias) > 0.15:
+            raise NotAchievedException("TECS speed derivative biased by %.2f m/s/s in a %.0f deg banked turn" %
+                                       (bias, mean_bank))
+
     def ClimbThrottleSaturation(self):
         '''check what happens when throttle is saturated in GUIDED'''
         self.set_parameters({
@@ -8170,6 +8222,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.MAV_CMD_NAV_RETURN_TO_LAUNCH,
             self.MinThrottle,
             self.ClimbThrottleSaturation,
+            self.TECSSpeedDerivative,
             self.GuidedAttitudeNoGPS,
             self.ScriptStats,
             self.GPSPreArms,
