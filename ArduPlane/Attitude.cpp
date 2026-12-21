@@ -844,27 +844,61 @@ float Plane::stall_margin_airspeed(void) const
     return aspd;
 }
 
+// time constant of the pitch cap's release once the load is under the allowed load, s
+#define PITCH_CAP_RELEASE_TC 0.3f
+
 /*
   with STALL_OPTIONS bit 2, stop the pitch demand from rising while the
   measured load (0.2 s ahead while it rises) is above the allowed load. The cap sits below the
-  current pitch, by 20 degrees per g of excess load (at most 10 degrees)
+  current pitch, by 20 degrees per g of excess load (at most 10 degrees),
+  and comes back gradually once the load is under the allowed load
  */
 void Plane::apply_load_factor_pitch_limit(void)
 {
-    stall_prot.pitch_cap_deg = 90;
+    const uint32_t now_ms = AP_HAL::millis();
+    const float dt = constrain_float((now_ms - stall_prot.last_pitch_ms) * 0.001f, 0, 0.5f);
+    stall_prot.last_pitch_ms = now_ms;
     stall_prot.active &= ~6U;
     if (!stall_prot.measured_valid || !stall_option_enabled(2) || !is_positive(aparm.airspeed_stall)) {
         // the load the wing can take needs the stall speed: AIRSPEED_MIN is
         // normally well above it, and would hold the aircraft off AIRSPEED_MIN
+        stall_prot.pitch_cap_deg = 90;
         return;
     }
+    /*
+      the cap tightens at once while the load (0.2 s ahead) is over the
+      allowed load, and once it is not comes back to the pitch TECS asks for
+      along a smooth curve (time constant PITCH_CAP_RELEASE_TC). Released at
+      once, it switched on and off about twice a second in rough air and the
+      step kept the elevator busy; a slow constant-rate release held the nose
+      down after each gust and lost height
+     */
+    const float demand_deg = nav_pitch_cd * 0.01f;
     const float excess = stall_prot.predicted_lf - stall_prot.allowed_lf;
-    if (excess <= 0) {
+    float target_deg = 90;
+    if (excess > 0) {
+        // nav_pitch_cd is relative to PTCH_TRIM_DEG
+        target_deg = ahrs.get_pitch_deg() - g.pitch_trim - MIN(20.0f * excess, 10.0f);
+    }
+    if (target_deg < stall_prot.pitch_cap_deg) {
+        stall_prot.pitch_cap_deg = target_deg;
+    } else if (stall_prot.pitch_cap_deg < 90) {
+        // come back toward the cap still needed, or once the load is under
+        // the allowed load toward the pitch TECS asks for, along a smooth
+        // curve: most of it within PITCH_CAP_RELEASE_TC, and no step
+        const float goal_deg = excess > 0 ? target_deg : demand_deg;
+        if (goal_deg > stall_prot.pitch_cap_deg) {
+            stall_prot.pitch_cap_deg += (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
+        }
+    }
+    if (excess <= 0 && stall_prot.pitch_cap_deg >= demand_deg - 0.5f) {
+        // no longer holding the demand down: released
+        stall_prot.pitch_cap_deg = 90;
+    }
+    if (stall_prot.pitch_cap_deg >= 90) {
         return;
     }
-    // nav_pitch_cd is relative to PTCH_TRIM_DEG
-    const float cap_deg = ahrs.get_pitch_deg() - g.pitch_trim - MIN(20.0f * excess, 10.0f);
-    stall_prot.pitch_cap_deg = cap_deg;
+    const float cap_deg = stall_prot.pitch_cap_deg;
     stall_prot.active |= 2U;
     if (stall_prot.measured_lf > stall_prot.allowed_lf) {
         // the load itself, not only its prediction, is over: tell TECS too,

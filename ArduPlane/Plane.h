@@ -692,6 +692,7 @@ private:
         bool measured_valid;         // measured_lf is usable: the wing carries the aircraft
         uint32_t last_update_ms;
         uint32_t last_roll_ms;
+        uint32_t last_pitch_ms;
         float airspeed;              // EAS used for the available load
         float available_lf = 1.0f;   // (airspeed / stall speed)^2
         float allowed_lf = 1.0f;     // available_lf / STALL_LF_MARGIN, with a floor
