@@ -746,6 +746,14 @@ void Plane::update_load_factor(void)
         stall_prot.tecs_vmin = aparm.airspeed_stall * sqrtf(MAX(aerodynamic_load_factor, 0.01f));
     }
 
+    if (!is_positive(aparm.airspeed_stall) && stall_prot.measured_valid && stall_option_enabled(0) && aparm.airspeed_min > 0) {
+        // without AIRSPEED_STALL, TECS scales AIRSPEED_MIN by the load
+        // factor: keep the measured load under AIRSPEED_MAX there too.
+        // The demanded bank's part is as before
+        const float lf_max = sq(float(aparm.airspeed_max.get()) / float(aparm.airspeed_min.get()));
+        stall_prot.tecs_lf = MIN(aerodynamic_load_factor, MAX(lf_max, stall_prot.commanded_lf));
+    }
+
     apply_load_factor_roll_limits();
 }
 
