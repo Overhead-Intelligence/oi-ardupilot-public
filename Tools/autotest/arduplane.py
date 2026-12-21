@@ -784,6 +784,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             "AIRSPEED_CRUISE": 16,
             "AIRSPEED_MIN": 14,
             "AIRSPEED_STALL": stall_speed,
+            # the reversals and the pull read as bumpiness, and the gust
+            # margin then flies the protected pass faster: the load drops
+            # because of the speed, and the limits are hardly used. This
+            # test is for the limits; StallGustMargin tests the margin
+            "STALL_GUST_K": 0,
         })
         for msg in 'SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD':
             self.set_message_rate_hz(msg, 25)
