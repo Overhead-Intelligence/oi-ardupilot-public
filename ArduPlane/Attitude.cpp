@@ -855,6 +855,12 @@ float Plane::stall_margin_airspeed(void) const
 // time constant of the pitch cap's release once the load is under the allowed load, s
 #define PITCH_CAP_RELEASE_TC 0.3f
 
+// fastest the pitch cap comes back, deg/s
+#define PITCH_CAP_RELEASE_RATE 15.0f
+
+// no pitch cap while the allowed load factor is above this
+#define PITCH_CAP_MAX_LF 2.5f
+
 /*
   with STALL_OPTIONS bit 2, stop the pitch demand from rising while the
   measured load (0.2 s ahead while it rises) is above the allowed load. The cap sits below the
@@ -876,15 +882,25 @@ void Plane::apply_load_factor_pitch_limit(void)
     /*
       the cap tightens at once while the load (0.2 s ahead) is over the
       allowed load, and once it is not comes back to the pitch TECS asks for
-      along a smooth curve (time constant PITCH_CAP_RELEASE_TC). Released at
-      once, it switched on and off about twice a second in rough air and the
-      step kept the elevator busy; a slow constant-rate release held the nose
-      down after each gust and lost height
+      along a smooth curve (time constant PITCH_CAP_RELEASE_TC), at no more
+      than PITCH_CAP_RELEASE_RATE. Released at once, it switched on and off
+      about twice a second in rough air and the step kept the elevator busy;
+      released faster, the nose came back up into the next stall while the
+      bank was still overshooting.
+
+      In rough air every gust pushes the cap down at once and it comes back
+      slowly, so the nose sinks and the aircraft speeds up. That ends where
+      the wing could carry PITCH_CAP_MAX_LF, about 1.7 times the stall
+      speed: there is no new cap above it, and one still on comes back
+      without the rate limit. Without this, a light aircraft in strong
+      turbulence flew from 157 m into the ground in SITL
      */
     const float demand_deg = nav_pitch_cd * 0.01f;
+    const bool fast = stall_prot.allowed_lf > PITCH_CAP_MAX_LF;
     const float excess = stall_prot.predicted_lf - stall_prot.allowed_lf;
+    const bool overloaded = excess > 0 && !fast;
     float target_deg = 90;
-    if (excess > 0) {
+    if (overloaded) {
         // nav_pitch_cd is relative to PTCH_TRIM_DEG
         target_deg = ahrs.get_pitch_deg() - g.pitch_trim - MIN(20.0f * excess, 10.0f);
     }
@@ -892,14 +908,17 @@ void Plane::apply_load_factor_pitch_limit(void)
         stall_prot.pitch_cap_deg = target_deg;
     } else if (stall_prot.pitch_cap_deg < 90) {
         // come back toward the cap still needed, or once the load is under
-        // the allowed load toward the pitch TECS asks for, along a smooth
-        // curve: most of it within PITCH_CAP_RELEASE_TC, and no step
-        const float goal_deg = excess > 0 ? target_deg : demand_deg;
+        // the allowed load toward the pitch TECS asks for
+        const float goal_deg = overloaded ? target_deg : demand_deg;
         if (goal_deg > stall_prot.pitch_cap_deg) {
-            stall_prot.pitch_cap_deg += (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
+            float step_deg = (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
+            if (!fast) {
+                step_deg = MIN(step_deg, PITCH_CAP_RELEASE_RATE * dt);
+            }
+            stall_prot.pitch_cap_deg += step_deg;
         }
     }
-    if (excess <= 0 && stall_prot.pitch_cap_deg >= demand_deg - 0.5f) {
+    if (!overloaded && stall_prot.pitch_cap_deg >= demand_deg - 0.5f) {
         // no longer holding the demand down: released
         stall_prot.pitch_cap_deg = 90;
     }
