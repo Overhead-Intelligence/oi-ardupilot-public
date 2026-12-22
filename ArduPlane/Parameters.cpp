@@ -1279,6 +1279,38 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("GUIDED_TIMEOUT", 40, ParametersG2, guided_timeout, 3.0f),
 
+    // @Param: STALL_OPTIONS
+    // @DisplayName: Accelerated stall protection options
+    // @Description: With STALL_PREVENTION enabled, protect against accelerated stalls using the load factor measured by the accelerometers, not only the one implied by the demanded bank. 0 (the default) leaves stall prevention as it was, gust margin included; 15 turns every part on. Set AIRSPEED_STALL from the aircraft's own flight data first: the limits are only as good as it. Applies only in fixed-wing flight with the wing carrying the aircraft (not in VTOL modes, VTOL assist, transitions, takeoff or landing, or inverted). Bit 0: the minimum airspeed rises with the larger of the demanded and the sustained (0.5 Hz) measured load factor. Bit 1: dynamic roll limit, which lowers the bank limit when the aircraft pulls more load than its demanded bank needs (for example after a bank overshoot) and the load nears the available load; it keeps at least 25 deg unless the full roll limits of FLIGHT_OPTIONS are enforced, and recovers at 20 deg/s. Bit 2: the pitch demand may not rise while the measured load (0.2 s ahead while it rises) is above the allowed load; while the load itself is above it, TECS is limited too. Bits 1 and 2 need AIRSPEED_STALL set. Bit 3: use the EKF wind-triangle airspeed, if higher than the pitot (by at most STALL_ASPD_XC), for the available load, because a pitot may read low under load.
+    // @Bitmask: 0:Measured load raises minimum airspeed,1:Dynamic roll limit,2:Pitch-up limit,3:Cross-check pitot with EKF airspeed
+    // @User: Advanced
+    AP_GROUPINFO("STALL_OPTIONS", 60, ParametersG2, stall_options, 0),
+
+    // @Param: STALL_LF_MARGIN
+    // @DisplayName: Accelerated stall load margin
+    // @Description: The roll and pitch limits of STALL_OPTIONS act when the measured load factor exceeds the available load factor, (airspeed/AIRSPEED_STALL)^2, divided by this margin. 1.1 means they act at about 91% of the load at which the wing stalls.
+    // @Range: 1.0 1.5
+    // @Increment: 0.01
+    // @User: Advanced
+    AP_GROUPINFO("STALL_LF_MARGIN", 61, ParametersG2, stall_lf_margin, 1.1f),
+
+    // @Param: STALL_ASPD_XC
+    // @DisplayName: Accelerated stall airspeed cross-check limit
+    // @Description: With STALL_OPTIONS bit 3, the airspeed used for the available load is the pitot airspeed raised toward the EKF wind-triangle airspeed when that is higher, by at most this amount. 0 uses the pitot only.
+    // @Units: m/s
+    // @Range: 0 10
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("STALL_ASPD_XC", 62, ParametersG2, stall_aspd_xc, 6.0f),
+
+    // @Param: STALL_GUST_K
+    // @DisplayName: Gust margin
+    // @Description: With STALL_PREVENTION on and STALL_OPTIONS bit 0, the minimum airspeed also rises in rough air, so a gust's jump in angle of attack does not reach the stall: TECS gets AIRSPEED_STALL x sqrt(load + STALL_GUST_K x bumpiness). Bumpiness is a running size of the 0.5 to 4 Hz part of the measured load factor, in g, that rises within 2 s and falls over 20 s, counted only while the wing carries the aircraft. In calm air it adds little and the minimum stays below cruise; it never asks for more than AIRSPEED_MAX. Needs AIRSPEED_STALL. 0 disables it.
+    // @Range: 0 5
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("STALL_GUST_K", 63, ParametersG2, stall_gust_k, 3.0f),
+
     AP_GROUPEND
 };
 

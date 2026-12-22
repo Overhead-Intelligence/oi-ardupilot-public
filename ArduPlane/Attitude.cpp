@@ -650,6 +650,7 @@ void Plane::calc_nav_pitch()
 {
     int32_t commanded_pitch = TECS_controller.get_pitch_demand();
     nav_pitch_cd = constrain_int32(commanded_pitch, pitch_limit_min*100, aparm.pitch_limit_max.get()*100);
+    apply_load_factor_pitch_limit();
 }
 
 
@@ -692,8 +693,223 @@ void Plane::update_load_factor(void)
 
     // loadFactor = liftForce / gravityForce, where gravityForce = liftForce * cos(roll) on balanced horizontal turn
     aerodynamic_load_factor = 1.0f / cosf(radians(demanded_roll));
+    stall_prot.commanded_lf = aerodynamic_load_factor;
+
+    update_measured_load_factor();
+    if (stall_prot.measured_valid && stall_option_enabled(0)) {
+        // an accelerated stall happens at the load the wing carries, not at
+        // the load the demanded bank implies: a bank overshoot or a pull-up
+        // loads the wing beyond 1/cos(demanded roll). Use the larger of the two
+        // to raise the minimum airspeed in TECS. Use the sustained load, so
+        // rough air does not keep raising the speed demand
+        aerodynamic_load_factor = MAX(aerodynamic_load_factor, stall_prot.sustained_lf);
+    }
+
+    /*
+      gust margin (STALL_GUST_K): a gust changes the angle of attack in a
+      few hundredths of a second, faster than any control loop, so in rough
+      air the only protection is speed. Raise the minimum airspeed TECS holds
+      by the measured bumpiness: AIRSPEED_STALL x sqrt(load + K x bumpiness),
+      never above AIRSPEED_MAX. Only TECS gets it; the roll limits do not
+     */
+    const uint32_t now_ms = AP_HAL::millis();
+    const float dt = (now_ms - stall_prot.last_tecs_ms) * 0.001f;
+    stall_prot.last_tecs_ms = now_ms;
+    stall_prot.tecs_lf = aerodynamic_load_factor;
+    if (stall_prot.measured_valid && stall_option_enabled(0) && is_positive(aparm.airspeed_stall)) {
+        const float vs = aparm.airspeed_stall;
+        float lf = aerodynamic_load_factor;
+        if (is_positive(g2.stall_gust_k)) {
+            lf += g2.stall_gust_k * stall_prot.gust_size;
+        }
+        // the measured load and the gust margin never ask TECS for more than
+        // AIRSPEED_MAX: TECS would raise its maximum to match (a hard
+        // pull-out asked 38 m/s against 30). The demanded bank's part is as before
+        const float lf_max = sq(float(aparm.airspeed_max.get()) / vs);
+        lf = MIN(lf, MAX(lf_max, stall_prot.commanded_lf));
+        /*
+          give TECS a minimum airspeed that moves smoothly. TECS takes a rise
+          in its minimum at once, past its own rate limit, and lets it down
+          at its rate limit, so a minimum that jitters in rough air biases its
+          speed-rate demand: it then carries extra speed and height. Up at
+          0.5 m/s/s (under TECS's own limit), down at 0.1 m/s/s
+         */
+        const float v_target = vs * sqrtf(MAX(lf, 0.01f));
+        if (dt <= 0 || dt > 0.5f || !is_positive(stall_prot.tecs_vmin)) {
+            stall_prot.tecs_vmin = v_target;
+        } else {
+            stall_prot.tecs_vmin += constrain_float(v_target - stall_prot.tecs_vmin, -0.1f * dt, 0.5f * dt);
+        }
+        stall_prot.tecs_lf = sq(stall_prot.tecs_vmin / vs);
+    } else if (is_positive(aparm.airspeed_stall)) {
+        // follow along, so taking over later is smooth
+        stall_prot.tecs_vmin = aparm.airspeed_stall * sqrtf(MAX(aerodynamic_load_factor, 0.01f));
+    }
 
     apply_load_factor_roll_limits();
+}
+
+bool Plane::stall_option_enabled(uint8_t bit) const
+{
+    return aparm.stall_prevention && (g2.stall_options.get() & (1U<<bit)) != 0;
+}
+
+/*
+  update the measured load factor, from the body Z accelerometer, and
+  decide whether it can be used for stall protection: only when the
+  wing carries the aircraft
+ */
+void Plane::update_measured_load_factor(void)
+{
+    const uint32_t now_ms = AP_HAL::millis();
+    const float dt = (now_ms - stall_prot.last_update_ms) * 0.001f;
+    stall_prot.last_update_ms = now_ms;
+
+    // specific force along body Z: -1 g in level flight
+    const float n_raw = constrain_float(-ahrs.get_accel().z / GRAVITY_MSS, -2.0f, 6.0f);
+    if (dt <= 0 || dt > 0.5f) {
+        // first call or the update was not called for a while: restart the filter
+        stall_prot.measured_lf = n_raw;
+        stall_prot.measured_lf_rate = 0;
+        stall_prot.sustained_lf = n_raw;
+        stall_prot.fast_lf = n_raw;
+    } else {
+        // 2 Hz low pass: fast enough to see a pull-up, slow enough to reject gust spikes
+        const float prev = stall_prot.measured_lf;
+        stall_prot.measured_lf += calc_lowpass_alpha_dt(dt, 2.0f) * (n_raw - stall_prot.measured_lf);
+        const float rate = (stall_prot.measured_lf - prev) / dt;
+        stall_prot.measured_lf_rate += calc_lowpass_alpha_dt(dt, 5.0f) * (rate - stall_prot.measured_lf_rate);
+        // 0.5 Hz: a sustained turn or pull-up, not the gusts of rough air
+        stall_prot.sustained_lf += calc_lowpass_alpha_dt(dt, 0.5f) * (n_raw - stall_prot.sustained_lf);
+        // 4 Hz: keeps the gusts, drops vibration
+        stall_prot.fast_lf += calc_lowpass_alpha_dt(dt, 4.0f) * (n_raw - stall_prot.fast_lf);
+    }
+    // a roll-in or a pitch transient can take the wing from a safe load to
+    // the stall in a few tenths of a second, faster than the filter. For the
+    // pitch limit, look 0.2 s ahead while the load rises
+    stall_prot.predicted_lf = stall_prot.measured_lf + 0.2f * MAX(stall_prot.measured_lf_rate, 0.0f);
+
+    bool valid = aparm.stall_prevention && (g2.stall_options.get() & 0x07) != 0 &&
+                 is_flying() && !fly_inverted() &&
+                 flight_stage != AP_FixedWing::FlightStage::TAKEOFF &&
+                 flight_stage != AP_FixedWing::FlightStage::LAND &&
+                 flight_stage != AP_FixedWing::FlightStage::VTOL;
+#if HAL_QUADPLANE_ENABLED
+    if (quadplane.available()) {
+        // lift motors add body Z force that the wing does not carry
+        if (quadplane.in_vtol_mode() || quadplane.in_assisted_flight() ||
+            quadplane.in_frwd_transition() || quadplane.tailsitter.active() ||
+            (quadplane.transition != nullptr && !quadplane.transition->complete())) {
+            valid = false;
+        }
+    }
+#endif
+    if (valid && !stall_prot.measured_valid) {
+        stall_prot.valid_since_ms = now_ms;
+    }
+    stall_prot.measured_valid = valid;
+
+    /*
+      bumpiness for the gust margin: the 0.5 to 4 Hz part of the load factor
+      (the turn's own load is slower, vibration faster), as a running size
+      that rises within 2 s and falls over 20 s, because rough air comes in
+      patches. Counted only while the wing carries the aircraft, from 3 s
+      after it starts to, so a transition's own load change is not counted;
+      held otherwise
+     */
+    if (valid && now_ms - stall_prot.valid_since_ms > 3000 && dt > 0 && dt <= 0.5f) {
+        const float jolt_sq = sq(stall_prot.fast_lf - stall_prot.sustained_lf);
+        float size_sq = sq(stall_prot.gust_size);
+        const float tau = jolt_sq > size_sq ? 2.0f : 20.0f;
+        size_sq += (1.0f - expf(-dt / tau)) * (jolt_sq - size_sq);
+        stall_prot.gust_size = sqrtf(MAX(size_sq, 0.0f));
+    }
+}
+
+/*
+  the equivalent airspeed used for the load the wing can take. A pitot
+  can read low under load and in sideslip, so optionally raise it toward
+  the EKF's wind-triangle airspeed, by at most STALL_ASPD_XC
+ */
+float Plane::stall_margin_airspeed(void) const
+{
+    float aspd = smoothed_airspeed;
+    if (stall_option_enabled(3) && is_positive(g2.stall_aspd_xc) && ahrs.using_airspeed_sensor()) {
+        Vector3f air_vec;
+        if (ahrs.airspeed_vector_TAS(air_vec)) {
+            const float eas = air_vec.length() / MAX(ahrs.get_EAS2TAS(), 0.1f);
+            aspd = MAX(aspd, MIN(eas, aspd + g2.stall_aspd_xc));
+        }
+    }
+    return aspd;
+}
+
+// time constant of the pitch cap's release once the load is under the allowed load, s
+#define PITCH_CAP_RELEASE_TC 0.3f
+
+/*
+  with STALL_OPTIONS bit 2, stop the pitch demand from rising while the
+  measured load (0.2 s ahead while it rises) is above the allowed load. The cap sits below the
+  current pitch, by 20 degrees per g of excess load (at most 10 degrees),
+  and comes back gradually once the load is under the allowed load
+ */
+void Plane::apply_load_factor_pitch_limit(void)
+{
+    const uint32_t now_ms = AP_HAL::millis();
+    const float dt = constrain_float((now_ms - stall_prot.last_pitch_ms) * 0.001f, 0, 0.5f);
+    stall_prot.last_pitch_ms = now_ms;
+    stall_prot.active &= ~6U;
+    if (!stall_prot.measured_valid || !stall_option_enabled(2) || !is_positive(aparm.airspeed_stall)) {
+        // the load the wing can take needs the stall speed: AIRSPEED_MIN is
+        // normally well above it, and would hold the aircraft off AIRSPEED_MIN
+        stall_prot.pitch_cap_deg = 90;
+        return;
+    }
+    /*
+      the cap tightens at once while the load (0.2 s ahead) is over the
+      allowed load, and once it is not comes back to the pitch TECS asks for
+      along a smooth curve (time constant PITCH_CAP_RELEASE_TC). Released at
+      once, it switched on and off about twice a second in rough air and the
+      step kept the elevator busy; a slow constant-rate release held the nose
+      down after each gust and lost height
+     */
+    const float demand_deg = nav_pitch_cd * 0.01f;
+    const float excess = stall_prot.predicted_lf - stall_prot.allowed_lf;
+    float target_deg = 90;
+    if (excess > 0) {
+        // nav_pitch_cd is relative to PTCH_TRIM_DEG
+        target_deg = ahrs.get_pitch_deg() - g.pitch_trim - MIN(20.0f * excess, 10.0f);
+    }
+    if (target_deg < stall_prot.pitch_cap_deg) {
+        stall_prot.pitch_cap_deg = target_deg;
+    } else if (stall_prot.pitch_cap_deg < 90) {
+        // come back toward the cap still needed, or once the load is under
+        // the allowed load toward the pitch TECS asks for, along a smooth
+        // curve: most of it within PITCH_CAP_RELEASE_TC, and no step
+        const float goal_deg = excess > 0 ? target_deg : demand_deg;
+        if (goal_deg > stall_prot.pitch_cap_deg) {
+            stall_prot.pitch_cap_deg += (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
+        }
+    }
+    if (excess <= 0 && stall_prot.pitch_cap_deg >= demand_deg - 0.5f) {
+        // no longer holding the demand down: released
+        stall_prot.pitch_cap_deg = 90;
+    }
+    if (stall_prot.pitch_cap_deg >= 90) {
+        return;
+    }
+    const float cap_deg = stall_prot.pitch_cap_deg;
+    stall_prot.active |= 2U;
+    if (stall_prot.measured_lf > stall_prot.allowed_lf) {
+        // the load itself, not only its prediction, is over: tell TECS too,
+        // so its height integrator stops asking for more pitch. Not on the
+        // prediction alone: in rough air TECS sizes its integrator limit
+        // from this limit, and brief caps would keep holding it low
+        TECS_controller.set_pitch_max(cap_deg);
+        stall_prot.active |= 4U;
+    }
+    nav_pitch_cd = MIN(nav_pitch_cd, int32_t(cap_deg * 100));
+    nav_pitch_cd = MAX(nav_pitch_cd, int32_t(pitch_limit_min * 100));
 }
 
 /*
@@ -702,6 +918,7 @@ void Plane::update_load_factor(void)
  */
 void Plane::apply_load_factor_roll_limits(void)
 {
+    stall_prot.active &= ~1U;
 #if HAL_QUADPLANE_ENABLED
     if (quadplane.available() && quadplane.transition->set_FW_roll_limit(roll_limit_cd)) {
         nav_roll_cd = constrain_int32(nav_roll_cd, -roll_limit_cd, roll_limit_cd);
@@ -764,6 +981,53 @@ void Plane::apply_load_factor_roll_limits(void)
         if (lf_roll_limit_deg < level_roll_limit_deg) {
             lf_roll_limit_deg = level_roll_limit_deg;
         }
+    }
+
+    /*
+      dynamic roll limit (STALL_OPTIONS bit 1). The limit above holds the
+      demanded bank under the load available at this airspeed, assuming the
+      aircraft pulls only what the demanded bank needs. After a bank overshoot
+      or a pull-up it pulls more: the ratio of the measured load to the
+      demanded bank's load (excess) says how much more. Lower the bank limit
+      so that the demanded bank's load, times that excess, stays under the
+      allowed load. The limit drops at once and recovers at 20 deg/s, so it
+      acts only near the stall and does not chatter. It uses the filtered
+      load without lead, so a gust does not hold the bank down.
+     */
+    const uint32_t now_ms = AP_HAL::millis();
+    const float dt = constrain_float((now_ms - stall_prot.last_roll_ms) * 0.001f, 0, 0.5f);
+    stall_prot.last_roll_ms = now_ms;
+    stall_prot.airspeed = stall_margin_airspeed();
+    stall_prot.available_lf = sq(stall_prot.airspeed / MAX(stall_airspeed_1g, 1));
+    // allow at least the load of a 25 degree level turn, as above, so a pitot
+    // reading low does not stop the aircraft turning; with full roll limits
+    // enforced, allow at least 1 g
+    const float allowed_floor = enforce_full_roll_limit ? 1.0f : 1.0f / cosf(radians(25));
+    stall_prot.allowed_lf = MAX(stall_prot.available_lf / MAX(g2.stall_lf_margin.get(), 1.0f), allowed_floor);
+    float dyn_limit_deg = 90;
+    if (stall_prot.measured_valid && stall_option_enabled(1) && is_positive(aparm.airspeed_stall)) {
+        const float excess = MAX(stall_prot.measured_lf / MAX(stall_prot.commanded_lf, 1.0f), 1.0f);
+        const float ratio = excess / stall_prot.allowed_lf;
+        if (ratio >= 1) {
+            dyn_limit_deg = 0;
+        } else {
+            dyn_limit_deg = degrees(acosf(ratio));
+        }
+        // keep 25 degrees, as above, so the aircraft can still turn in rough
+        // air and with a bad airspeed estimate; the pitch limit below does
+        // the rest. With full roll limits enforced allow down to level
+        dyn_limit_deg = MAX(dyn_limit_deg, enforce_full_roll_limit ? level_roll_limit_deg : 25.0f);
+    }
+    if (dyn_limit_deg < stall_prot.roll_limit_deg) {
+        stall_prot.roll_limit_deg = dyn_limit_deg;
+    } else {
+        stall_prot.roll_limit_deg = MIN(stall_prot.roll_limit_deg + 20.0f * dt, dyn_limit_deg);
+    }
+    if (stall_prot.roll_limit_deg < lf_roll_limit_deg) {
+        lf_roll_limit_deg = stall_prot.roll_limit_deg;
+        stall_prot.active |= 1U;
+    } else {
+        stall_prot.active &= ~1U;
     }
 
     nav_roll_cd = constrain_int32(nav_roll_cd, -lf_roll_limit_deg * 100, lf_roll_limit_deg * 100);

@@ -730,6 +730,211 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("flying home")
         self.fly_home_land_and_disarm()
 
+    def _accel_stall_sample(self, duration, stall_speed, rc_steps=None, step_period=None):
+        '''sample for duration seconds, optionally stepping the RC inputs
+        through rc_steps every step_period seconds. Returns the mean of the
+        highest tenth of the samples of the load factor over the load
+        available at the airspeed, n / (airspeed / stall_speed)^2, and the
+        peak bank overshoot. The single highest sample is not used: it is
+        one raw accelerometer reading, and varies between identical runs
+        by more than the protection changes it'''
+        ratios = []
+        peak_overshoot = 0
+        nav_roll = None
+        airspeed = None
+        tstart = self.get_sim_time()
+        step = -1
+        while True:
+            now = self.get_sim_time_cached()
+            if now - tstart > duration:
+                break
+            if rc_steps is not None:
+                want = int((now - tstart) / step_period) % len(rc_steps)
+                if want != step:
+                    step = want
+                    self.set_rc_from_map(rc_steps[step], quiet=True)
+            m = self.mav.recv_match(type=['SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD'],
+                                    blocking=True, timeout=1)
+            if m is None:
+                continue
+            t = m.get_type()
+            if t == 'VFR_HUD':
+                airspeed = m.airspeed
+            elif t == 'SCALED_IMU' and airspeed is not None and airspeed > 5:
+                n = -m.zacc * 0.001
+                ratios.append(n / (airspeed / stall_speed)**2)
+            elif t == 'NAV_CONTROLLER_OUTPUT':
+                nav_roll = m.nav_roll
+            elif t == 'ATTITUDE' and nav_roll is not None and now - tstart > 1:
+                roll = math.degrees(m.roll)
+                if roll * nav_roll > 0:
+                    peak_overshoot = max(peak_overshoot, abs(roll) - abs(nav_roll))
+        if len(ratios) < 50:
+            raise NotAchievedException("too few load samples (%u)" % len(ratios))
+        ratios.sort()
+        highest = ratios[-max(len(ratios) // 10, 1):]
+        return sum(highest) / len(highest), peak_overshoot
+
+    def AcceleratedStallProtection(self):
+        '''stall prevention with the measured load factor: bank overshoots and a pull in a bank'''
+        stall_speed = 13
+        self.set_parameters({
+            "STALL_PREVENTION": 1,
+            "ROLL_LIMIT_DEG": 45,
+            "AIRSPEED_CRUISE": 16,
+            "AIRSPEED_MIN": 14,
+            "AIRSPEED_STALL": stall_speed,
+        })
+        for msg in 'SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD':
+            self.set_message_rate_hz(msg, 25)
+        self.takeoff(alt=200)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+
+        def settle():
+            # level off and hold height between segments
+            self.set_rc_from_map({1: 1500, 2: 1500})
+            self.change_mode('LOITER')
+            self.delay_sim_time(20)
+            self.change_mode('FBWB')
+            self.delay_sim_time(5)
+
+        results = {}
+        for options in (0, 15):
+            self.set_parameter("STALL_OPTIONS", options)
+
+            self.start_subtest("bank overshoot, STALL_OPTIONS=%u" % options)
+            settle()
+            self.context_push()
+            # an underdamped roll loop: each full-stick reversal overshoots
+            # the demanded bank, as seen in flight by 5 to 15 degrees
+            self.set_parameters({
+                "RLL2SRV_TCONST": 0.2,
+                "RLL2SRV_RMAX": 0,
+                "RLL_RATE_FF": 1.0,
+                "RLL_RATE_I": 0.8,
+                "RLL_RATE_IMAX": 1,
+            })
+            overshoot = self._accel_stall_sample(
+                24, stall_speed,
+                rc_steps=[{1: 1000}, {1: 2000}],
+                step_period=4)
+            self.context_pop()
+
+            self.start_subtest("pull in a bank, STALL_OPTIONS=%u" % options)
+            settle()
+            # full right roll, and full up elevator for a climb: TECS pulls
+            # more than the 45 degree bank needs
+            self.set_rc_from_map({1: 2000, 2: 1000})
+            pull = self._accel_stall_sample(5, stall_speed)
+
+            results[options] = (overshoot, pull)
+            self.progress("STALL_OPTIONS=%u: reversals high load/available %.2f, peak overshoot %.0f deg; "
+                          "pull high load/available %.2f" %
+                          (options, overshoot[0], overshoot[1], pull[0]))
+
+        settle()
+        (over0, pull0), (over1, pull1) = results[0], results[15]
+        if over0[1] < 5:
+            raise NotAchievedException("test setup: no bank overshoot without protection (%.0f deg)" % over0[1])
+        # in the reversals the protection lowers the load by less than two
+        # unprotected passes differ (-0.02 to +0.05), once TECS measures its
+        # speed derivative along the flight path, so only require that it
+        # does not raise it. The pull below must show the reduction
+        if over1[0] > over0[0] + 0.03:
+            raise NotAchievedException("protection raised the load in bank overshoots (%.2f vs %.2f)" %
+                                       (over1[0], over0[0]))
+        if pull1[0] > pull0[0] - 0.1:
+            raise NotAchievedException("protection did not reduce the load in a pull (%.2f vs %.2f)" %
+                                       (pull1[0], pull0[0]))
+
+        self.fly_home_land_and_disarm()
+
+        # the limits themselves, from the log: the roll limit and the pitch
+        # limit must both have acted, and the roll limit must have kept its
+        # 25 degree floor. STLP is only written with STALL_OPTIONS set
+        dfreader = self.dfreader_for_current_onboard_log()
+        samples = 0
+        roll_limited = 0
+        pitch_limited = 0
+        lowest_roll_limit = 90
+        while True:
+            m = dfreader.recv_match(type='STLP')
+            if m is None:
+                break
+            if not m.V:
+                continue
+            samples += 1
+            if m.Act & 1:
+                roll_limited += 1
+            if m.Act & 2:
+                pitch_limited += 1
+            lowest_roll_limit = min(lowest_roll_limit, m.RL)
+        self.progress("STLP: %u samples, roll limit active in %u, pitch limit in %u, lowest roll limit %.1f deg" %
+                      (samples, roll_limited, pitch_limited, lowest_roll_limit))
+        if samples == 0:
+            raise NotAchievedException("no STLP log messages with the measured load in use")
+        if roll_limited == 0:
+            raise NotAchievedException("dynamic roll limit never acted")
+        if pitch_limited == 0:
+            raise NotAchievedException("pitch limit never acted")
+        if lowest_roll_limit < 24.9:
+            raise NotAchievedException("dynamic roll limit went below its 25 degree floor (%.1f)" % lowest_roll_limit)
+
+    def _mean_airspeed(self, duration):
+        '''mean VFR_HUD airspeed over duration seconds of sim time'''
+        tstart = self.get_sim_time()
+        total = 0
+        count = 0
+        while self.get_sim_time_cached() - tstart < duration:
+            m = self.mav.recv_match(type='VFR_HUD', blocking=True, timeout=1)
+            if m is None:
+                continue
+            total += m.airspeed
+            count += 1
+        if count == 0:
+            raise NotAchievedException("no VFR_HUD")
+        return total / count
+
+    def StallGustMargin(self):
+        '''stall prevention gust margin: faster in rough air, unchanged in calm air'''
+        self.set_parameters({
+            "STALL_PREVENTION": 1,
+            "STALL_OPTIONS": 15,
+            "AIRSPEED_CRUISE": 16,
+            "AIRSPEED_MIN": 14,
+            "AIRSPEED_STALL": 13,
+            # the climb-out pulls count as bumpiness: start each segment clean
+            "STALL_GUST_K": 0,
+        })
+        self.set_message_rate_hz('VFR_HUD', 10)
+        self.takeoff(alt=150)
+        self.change_mode('LOITER')
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.delay_sim_time(20)
+
+        results = {}
+        for turbulence in (0, 2):
+            self.set_parameter("SIM_WIND_TURB", turbulence)
+            for gust_k in (0, 3):
+                self.start_subtest("SIM_WIND_TURB=%u STALL_GUST_K=%u" % (turbulence, gust_k))
+                self.set_parameter("STALL_GUST_K", gust_k)
+                # let the bumpiness measure and the speed settle
+                self.delay_sim_time(30)
+                results[(turbulence, gust_k)] = self._mean_airspeed(30)
+                self.progress("SIM_WIND_TURB=%u STALL_GUST_K=%u: mean airspeed %.1f m/s" %
+                              (turbulence, gust_k, results[(turbulence, gust_k)]))
+        self.set_parameter("SIM_WIND_TURB", 0)
+
+        calm = results[(0, 3)] - results[(0, 0)]
+        rough = results[(2, 3)] - results[(2, 0)]
+        if abs(calm) > 0.7:
+            raise NotAchievedException("gust margin changed the speed in calm air by %.1f m/s" % calm)
+        if rough < 1.0:
+            raise NotAchievedException("gust margin did not raise the speed in rough air (%.1f m/s)" % rough)
+
+        self.assert_current_onboard_log_contains_message("STLP")
+        self.fly_home_land_and_disarm()
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -8130,6 +8335,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.MAV_CMD_NAV_LOITER_TURNS,
             self.MAV_CMD_NAV_LOITER_TO_ALT,
             self.DeepStall,
+            self.AcceleratedStallProtection,
+            self.StallGustMargin,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,

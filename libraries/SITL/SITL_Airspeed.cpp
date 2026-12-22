@@ -46,6 +46,12 @@ const AP_Param::GroupInfo SIM::AirspeedParm::var_info[] = {
     // @Description: Simulated airspeed sensor ratio
     // @User: Advanced
     AP_GROUPINFO("RATIO",   7, AirspeedParm,  ratio, 1.99),
+    // @Param: LOADK
+    // @DisplayName: Airspeed sensor error under load
+    // @Description: The simulated pitot reads low by this many m/s per g of load factor above 1 g, as a wing-mounted pitot in the wing's pressure field does
+    // @Units: m/s
+    // @User: Advanced
+    AP_GROUPINFO("LOADK",   8, AirspeedParm,  load_k, 0),
     AP_GROUPEND
 };
 }

@@ -32,6 +32,11 @@ void SITL_State::_update_airspeed(float true_airspeed)
     for (uint8_t i=0; i<AIRSPEED_MAX_SENSORS; i++) {
         const auto &arspd = _sitl->airspeed[i];
         float airspeed = true_airspeed / AP_Baro::get_EAS2TAS_for_alt_amsl(_sitl->state.altitude);
+        if (!is_zero(arspd.load_k) && airspeed > 5) {
+            // wing pitot in the wing's pressure field: reads low under load
+            const float load_factor = -_sitl->state.zAccel / GRAVITY_MSS;
+            airspeed = MAX(airspeed - arspd.load_k * (load_factor - 1), 0);
+        }
         const float diff_pressure = sq(airspeed) / arspd.ratio;
         float airspeed_raw;
     
