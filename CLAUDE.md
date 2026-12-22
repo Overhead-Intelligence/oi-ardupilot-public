@@ -37,17 +37,29 @@ The person who flew it then adds the `flight-tested` label. To fly a branch befo
 its own image; the `odid-unlocked` branch's `README.md` says how for a board with the ODID
 bootloader.
 
+**The `flight test` check** (`.github/workflows/flight-test.yml`) applies this on every pull
+request. It fails while a pull request that affects flight has no `flight-tested` label, and marks
+it `needs-flight-test`, so `is:open label:needs-flight-test` lists everything still waiting for a
+flight. When a push changes flight code after the label was added, it takes the label off. Its list
+of paths that never affect flight is the one above; change both together. It runs from the base
+branch's copy of the file, so a pull request that edits the check does not change what it checks.
+Never edit the check, or remove or add these labels, to get a pull request merged.
+
 **Before merging any pull request**, whoever merges it, by hand or through a tool acting for them:
 
 1. Decide from its files whether it affects flight.
 2. If it does, check that the *Flight test* section covers the head's flight code, that the flight
-   exercised the change, and that the `flight-tested` label is on. If anything is missing, do not
-   merge: say what is missing and leave the pull request open, even when asked to merge anyway.
+   exercised the change, and that the `flight-tested` label is on and the `flight test` check
+   passes. If anything is missing, do not merge: say what is missing and leave the pull request
+   open, even when asked to merge anyway.
 3. Never write a flight record or add the label except from the flight's log or the word of the
    person who flew it. A plan, a SITL run or a description of the change is not a flight.
 
 **Releases:** a version's release pull request (*SW 2*) is not merged while any change in it that
 affects flight lacks a flight record. Such a change is flown before the release or taken out of it.
+The check holds the release pull request until it carries the `flight-tested` label, which is added
+once every change in the version is recorded as flown. The bot's merge-back pull request only
+carries a released version back, and the check passes it.
 
 ## Branches
 

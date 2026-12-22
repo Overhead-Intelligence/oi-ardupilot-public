@@ -1,0 +1,129 @@
+name: flight test
+
+# A pull request that changes firmware an aircraft runs merges only after the change has been
+# flown: CLAUDE.md, "A change that affects flight is flown before it merges". This check fails on
+# such a pull request until it carries the flight-tested label, and takes the label off again when
+# flight code changes after it was added. It also marks the pull requests still waiting for a
+# flight with the needs-flight-test label, so they can be listed.
+#
+# It reads the pull request through the API and never checks out its code, so it runs as
+# pull_request_target: from the base branch's copy of this file, which a pull request cannot edit
+# to pass itself. The pull_request trigger covers a base branch that does not have this file yet;
+# once it does, that run stands aside.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: flight-test-${{ github.event_name }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  flight-test:
+    name: flight test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Flown, or does not affect flight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          FLOWN=flight-tested
+          NEEDS=needs-flight-test
+          BOT='oi-release-bot[bot]'
+          # The paths that never affect flight; keep in step with CLAUDE.md
+          EXEMPT='\.md$|^(changelog\.d|\.github|Tools/autotest|libraries/SITL|Tools/Replay)/'
+
+          say() { printf '%s\n' "$*" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          flight_files() { grep -v -E "$EXEMPT" | grep -v '^$' || true; }
+          has() { printf '%s\n' "$labels" | grep -qx "$1"; }
+          label_add() {
+            has "$1" && return 0
+            gh api -X POST "repos/$REPO/issues/$PR/labels" -f "labels[]=$1" --silent \
+              || echo "::warning::could not add the $1 label"
+          }
+          label_rm() {
+            has "$1" || return 0
+            gh api -X DELETE "repos/$REPO/issues/$PR/labels/$1" --silent \
+              || echo "::warning::could not remove the $1 label"
+            labels=$(printf '%s\n' "$labels" | grep -vx "$1" || true)
+          }
+
+          if [ "$EVENT" = pull_request ] &&
+             gh api -X GET "repos/$REPO/contents/.github/workflows/flight-test.yml" -f ref="$BASE_REF" --silent 2>/dev/null; then
+            say "\`$BASE_REF\` runs this check itself, from its own copy (the pull_request_target run)."
+            exit 0
+          fi
+
+          labels=$(gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name')
+
+          if [ "$AUTHOR" = "$BOT" ] && [[ "$HEAD_REF" == merge-back/* ]]; then
+            say "A merge-back: it carries a released version back, and that version's release pull request was checked here."
+            label_rm "$NEEDS"
+            exit 0
+          fi
+
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+                    --jq '.[] | .filename, (.previous_filename // empty)')
+
+          release=
+          if [ "$AUTHOR" = "$BOT" ] && [[ "$HEAD_REF" == release/* ]]; then
+            release=1
+            flight="(the version's changes, released by this pull request)"
+          else
+            flight=$(printf '%s\n' "$files" | flight_files)
+          fi
+
+          if [ -z "$flight" ]; then
+            say "Does not affect flight: every file is documentation, \`changelog.d\`, \`.github\`, an autotest, SITL or Replay."
+            label_rm "$NEEDS"
+            exit 0
+          fi
+
+          if has "$FLOWN" && [ "$ACTION" = synchronize ]; then
+            changed=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" --jq '.files[].filename' 2>/dev/null) \
+              || changed="(the push could not be compared, so it counts as flight code: $BEFORE...$AFTER)"
+            moved=$(printf '%s\n' "$changed" | flight_files)
+            if [ -n "$moved" ]; then
+              label_rm "$FLOWN"
+              say "Flight code changed after the \`$FLOWN\` label was added, so the label was taken off. Fly the new head, record it, and add the label again. Changed:"
+              printf '%s\n' "$moved" | sed -n '1,30p' | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+
+          if has "$FLOWN"; then
+            who=$(gh api --paginate "repos/$REPO/issues/$PR/events" \
+                    --jq '.[] | select(.event == "labeled" and .label.name == "flight-tested") | "\(.actor.login) at \(.created_at)"' | tail -1)
+            say "Flown: \`$FLOWN\` added by ${who:-an unknown account}. The flight record is in the pull request's Flight test section."
+            label_rm "$NEEDS"
+            exit 0
+          fi
+
+          label_add "$NEEDS"
+          rule='CLAUDE.md, "A change that affects flight is flown before it merges".'
+          if [ -n "$release" ]; then
+            say "This releases a version: it does not merge until every change in the version that affects flight has a flight record. Then add the \`$FLOWN\` label. $rule Entries released:"
+            printf '%s\n' "$files" | grep '^changelog\.d/' | grep -v 'README' | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY" || true
+            echo "::error title=Release not cleared::Not every change in this version is recorded as flown (no $FLOWN label). See the job summary."
+          else
+            say "This changes firmware an aircraft runs and has not been flown, so it does not merge yet. Fly it, record the flight in the pull request's Flight test section, and then whoever flew it adds the \`$FLOWN\` label. $rule Files that affect flight:"
+            printf '%s\n' "$flight" | sed -n '1,50p' | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::error title=Not flown::This changes firmware an aircraft runs and has no $FLOWN label. See the job summary."
+          fi
+          exit 1
