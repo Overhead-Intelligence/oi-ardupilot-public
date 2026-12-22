@@ -3232,6 +3232,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
     def fly_external_AHRS(self, sim, eahrs_type):
         """Fly with external AHRS"""
+        # The external AHRS drivers parse their serial stream on a
+        # real-time thread.  At the default plane speedup (100x) that
+        # thread cannot keep the simulated GPS within its health window,
+        # and the aircraft never becomes ready to arm.  Upstream uses 20x,
+        # which is still too fast for the VectorNav on some machines
+        self.context_set_speedup(5)
         self.customise_SITL_commandline(["--serial4=sim:%s" % sim])
 
         self.set_parameters({
