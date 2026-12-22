@@ -7,9 +7,10 @@ name: flight test
 # flight with the needs-flight-test label, so they can be listed.
 #
 # It reads the pull request through the API and never checks out its code, so it runs as
-# pull_request_target: from the base branch's copy of this file, which a pull request cannot edit
-# to pass itself. The pull_request trigger covers a base branch that does not have this file yet;
-# once it does, that run stands aside.
+# pull_request_target. GitHub runs that from the default branch's copy of this file (main, which
+# moves only on a release), and a pull request cannot edit that copy to pass itself. Until a
+# release puts this file on the default branch, the pull_request run does the check, from the copy
+# in the pull request's merge with its base; once the default branch has it, that run stands aside.
 
 on:
   pull_request_target:
@@ -37,7 +38,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
           PR: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           BEFORE: ${{ github.event.before }}
@@ -66,8 +67,8 @@ jobs:
           }
 
           if [ "$EVENT" = pull_request ] &&
-             gh api -X GET "repos/$REPO/contents/.github/workflows/flight-test.yml" -f ref="$BASE_REF" --silent 2>/dev/null; then
-            say "\`$BASE_REF\` runs this check itself, from its own copy (the pull_request_target run)."
+             gh api -X GET "repos/$REPO/contents/.github/workflows/flight-test.yml" -f ref="$DEFAULT_BRANCH" --silent 2>/dev/null; then
+            say "The pull_request_target run does this check, from \`$DEFAULT_BRANCH\`'s copy."
             exit 0
           fi
 
