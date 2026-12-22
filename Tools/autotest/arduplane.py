@@ -882,6 +882,23 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.delay_sim_time(3)
         self.context_pop()
 
+        # a pitot that reads 20% low makes the wing look weaker than it is.
+        # The airspeed used for the limits must be raised toward the EKF's,
+        # by STALL_ASPD_XC and no more. In FBWA, at a steady throttle: TECS
+        # would speed up, and the airspeed used lags the pitot
+        self.start_subtest("pitot reads low")
+        settle()
+        self.context_push()
+        self.context_set_speedup(5)
+        self.change_mode('FBWA')
+        self.set_rc_from_map({3: 1300})
+        self.set_parameters({
+            "STALL_ASPD_XC": 2,
+            "ARSPD_RATIO": self.get_parameter("ARSPD_RATIO") * 0.8**2,
+        })
+        self.delay_sim_time(4)
+        self.context_pop()
+
         # the roll limit alone makes it worse: the nose goes on rising. So
         # it must not act without the pitch limit
         self.start_subtest("bank overshoot, the roll limit without the pitch limit")
@@ -925,8 +942,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # limit and the pitch limit must both have acted, but not the roll
         # limit alone; the roll limit must have kept its 25 degree floor, and
         # the pitch cap must have come back no faster than 15 deg/s, be gone
-        # in FBWA and stay off above AIRSPEED_MAX. STLP is only written with
-        # STALL_OPTIONS set
+        # in FBWA and stay off above AIRSPEED_MAX; and a pitot that reads low
+        # must have been raised. STLP is only written with STALL_OPTIONS set
         dfreader = self.dfreader_for_current_onboard_log()
         airspeed_max = self.get_parameter("AIRSPEED_MAX")
         samples = 0
@@ -950,15 +967,22 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # had it
         fast_wanted = 0
         fast_acted = 0
+        # the airspeed used over the pitot's, while the pitot read low
+        pitot = None
+        raised = []
         # samples with the roll limit alone that call for it, and that had it
         alone_wanted = 0
         alone_acted = 0
         measured_over = 0
         asked_over = 0
         while True:
-            m = dfreader.recv_match(type=['STLP', 'PARM', 'MODE'])
+            m = dfreader.recv_match(type=['STLP', 'PARM', 'MODE', 'ARSP'])
             if m is None:
                 break
+            if m.get_type() == 'ARSP':
+                if m.I == 0:
+                    pitot = m.Airspeed
+                continue
             if m.get_type() == 'MODE':
                 fbwa_us = m.TimeUS if m.ModeNum == 5 else None
                 continue
@@ -984,6 +1008,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 if m.As > 15.5 and m.NPred > m.NAl:
                     fast_wanted += 1
                     fast_acted += m.Act & 2 > 0
+                continue
+            if params["STALL_ASPD_XC"] == 2:
+                last = None
+                if m.TimeUS - params_us > 1500000:
+                    raised.append(m.As - pitot)
                 continue
             if params["STALL_OPTIONS"] == 2:
                 last = None
@@ -1024,6 +1053,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("STLP: pitch cap on when FBWA began: %s, and in %u samples after" % (fbwa_capped, fbwa_left))
         self.progress("STLP: pitch limit above AIRSPEED_MAX wanted in %u samples, active in %u" %
                       (fast_wanted, fast_acted))
+        mean_raised = sum(raised) / max(len(raised), 1)
+        self.progress("STLP: airspeed %.2f m/s over a pitot that reads low (%u samples)" % (mean_raised, len(raised)))
         self.progress("STLP: roll limit without the pitch limit wanted in %u samples, active in %u" %
                       (alone_wanted, alone_acted))
         if samples == 0:
@@ -1050,6 +1081,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("test setup: nothing called for the pitch limit above AIRSPEED_MAX")
         if fast_acted > 0:
             raise NotAchievedException("the pitch limit acted above AIRSPEED_MAX (%u samples)" % fast_acted)
+        if abs(mean_raised - 2) > 0.5:
+            raise NotAchievedException("a pitot that reads low was raised by %.2f m/s, not by STALL_ASPD_XC" % mean_raised)
         if alone_wanted == 0:
             raise NotAchievedException("test setup: nothing called for the roll limit without the pitch limit")
         if alone_acted > 0:
@@ -1112,7 +1145,29 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if rough < 1.0:
             raise NotAchievedException("gust margin did not raise the speed in rough air (%.1f m/s)" % rough)
 
-        self.assert_current_onboard_log_contains_message("STLP")
+        # where the wing can carry more than 2.5 g the pitch limit must not
+        # tighten. Without that it is on all the time in rough air and can
+        # fly the aircraft into the ground
+        wanted = 0
+        tightened = 0
+        last = None
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type="STLP")
+            if m is None:
+                break
+            if (last is not None and
+                    m.TimeUS - last.TimeUS < 300000 and
+                    min(m.NAl, last.NAl) > 2.6):
+                wanted += m.NPred > m.NAl
+                tightened += m.PC < last.PC - 0.01
+            last = m
+        self.progress("STLP: pitch limit above 2.5 g wanted in %u samples, tightened in %u" % (wanted, tightened))
+        if wanted == 0:
+            raise NotAchievedException("test setup: nothing called for the pitch limit above 2.5 g")
+        if tightened > 0:
+            raise NotAchievedException("the pitch limit acted above 2.5 g (%u samples)" % tightened)
+
         self.fly_home_land_and_disarm()
 
     def DeepStall(self):
