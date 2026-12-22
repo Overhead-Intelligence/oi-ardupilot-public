@@ -41,8 +41,10 @@ bootloader.
 request. It fails while a pull request that affects flight has no `flight-tested` label, and marks
 it `needs-flight-test`, so `is:open label:needs-flight-test` lists everything still waiting for a
 flight. When a push changes flight code after the label was added, it takes the label off. Its list
-of paths that never affect flight is the one above; change both together. It runs from the base
-branch's copy of the file, so a pull request that edits the check does not change what it checks.
+of paths that never affect flight is the one above; change both together. Once a release
+has put the file on the default branch, `main`, it runs from that copy, which a pull request cannot
+edit to change what it checks (GitHub runs `pull_request_target` from the default branch). Until
+then it runs from the copy in the pull request's merge with its base.
 Never edit the check, or remove or add these labels, to get a pull request merged.
 
 **Before merging any pull request**, whoever merges it, by hand or through a tool acting for them:
