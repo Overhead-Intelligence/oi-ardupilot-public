@@ -1040,6 +1040,10 @@ void Plane::apply_load_factor_roll_limits(void)
       allowed load. The limit drops at once and recovers at 20 deg/s, so it
       acts only near the stall and does not chatter. It uses the filtered
       load without lead, so a gust does not hold the bank down.
+
+      It needs the pitch limit (bit 2) as well: with only the bank limited
+      TECS goes on raising the nose, the airspeed drops, and the wing
+      carries more load than without any limit.
      */
     const uint32_t now_ms = AP_HAL::millis();
     const float dt = constrain_float((now_ms - stall_prot.last_roll_ms) * 0.001f, 0, 0.5f);
@@ -1052,7 +1056,7 @@ void Plane::apply_load_factor_roll_limits(void)
     const float allowed_floor = enforce_full_roll_limit ? 1.0f : 1.0f / cosf(radians(25));
     stall_prot.allowed_lf = MAX(stall_prot.available_lf / MAX(g2.stall_lf_margin.get(), 1.0f), allowed_floor);
     float dyn_limit_deg = 90;
-    if (stall_prot.measured_valid && stall_option_enabled(1) && is_positive(aparm.airspeed_stall)) {
+    if (stall_prot.measured_valid && stall_option_enabled(1) && stall_option_enabled(2) && is_positive(aparm.airspeed_stall)) {
         const float excess = MAX(stall_prot.measured_lf / MAX(stall_prot.commanded_lf, 1.0f), 1.0f);
         const float ratio = excess / stall_prot.allowed_lf;
         if (ratio >= 1) {
