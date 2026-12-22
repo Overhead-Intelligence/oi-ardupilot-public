@@ -131,6 +131,7 @@
 class Plane : public AP_Vehicle {
 public:
     friend class GCS_MAVLINK_Plane;
+    friend class LiftWeight;
     friend class Parameters;
     friend class ParametersG2;
     friend class AP_Arming_Plane;

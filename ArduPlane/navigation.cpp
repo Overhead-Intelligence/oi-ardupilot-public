@@ -286,8 +286,8 @@ void Plane::calc_airspeed_errors()
     }
 
     float airspeed_lower_bound = is_positive(aparm.airspeed_stall)
-                                     ? aparm.airspeed_stall
-                                     : aparm.airspeed_min;
+                                     ? aparm.get_airspeed_stall()
+                                     : aparm.get_airspeed_min();
 
     // Apply airspeed limit
     target_airspeed_cm = constrain_int32(target_airspeed_cm, airspeed_lower_bound*100, aparm.airspeed_max*100);

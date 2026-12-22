@@ -452,6 +452,18 @@ void AP_Baro::set_external_temperature(float temperature)
 }
 
 /*
+  get the outside air temperature, false when there is no recent measurement
+ */
+bool AP_Baro::get_measured_air_temperature(float &temperature) const
+{
+    if (_last_external_temperature_ms == 0 || AP_HAL::millis() - _last_external_temperature_ms >= 10000) {
+        return false;
+    }
+    temperature = _external_temperature;
+    return true;
+}
+
+/*
   get the temperature in degrees C to be used for calibration purposes
  */
 float AP_Baro::get_external_temperature(const uint8_t instance) const

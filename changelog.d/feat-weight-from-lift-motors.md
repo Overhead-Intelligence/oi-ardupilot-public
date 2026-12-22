@@ -1,0 +1,4 @@
+### Added
+
+- **Weight from the lift motors (`WGT_OPTIONS`, off by default).** During the vertical takeoff climb the autopilot measures the aircraft's weight from the lift motors' speed, the air density and the climb rate, sends it to the ground station, and warns when it differs from the declared weight (`WGT_DECLARED`) by more than `WGT_WARN` percent. As an option the stall speed and the lowest speed TECS flies go up with the square root of the weight above `WGT_REF`, using the heavier of the two weights; they never go below the parameters, and the limits of `STALL_OPTIONS` use the raised stall speed too. Needs RPM telemetry from every lift motor, a measured outside air temperature, and `WGT_K` and `WGT_CLIMB` from the aircraft's own logs. New log message `WGT`
+- **Lua binding `baro:set_external_temperature()`**, for a script that reads an outside air temperature sensor

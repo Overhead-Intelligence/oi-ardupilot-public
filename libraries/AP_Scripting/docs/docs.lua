@@ -2456,6 +2456,11 @@ function optical_flow:enabled() end
 -- desc
 baro = {}
 
+-- give the outside air temperature from a sensor the script reads. It is used for 10 seconds.
+-- Before arming it also sets the ground temperature, which the altitude and the true airspeed are scaled with
+---@param temperature number -- temperature in degrees C, -90 to 90
+function baro:set_external_temperature(temperature) end
+
 -- get external temperature in degrees C
 ---@return number -- temperature in degrees C
 function baro:get_external_temperature() end

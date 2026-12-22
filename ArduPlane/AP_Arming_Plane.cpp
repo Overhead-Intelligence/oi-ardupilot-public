@@ -107,6 +107,12 @@ bool AP_Arming_Plane::pre_arm_checks(bool display_failure)
 
 #if HAL_QUADPLANE_ENABLED
     ret &= quadplane_checks(display_failure);
+
+    char weight_msg[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1] {};
+    if (!plane.g2.lift_weight.pre_arm_check(weight_msg, sizeof(weight_msg))) {
+        check_failed(display_failure, "%s", weight_msg);
+        ret = false;
+    }
 #endif
 
     // check adsb avoidance failsafe

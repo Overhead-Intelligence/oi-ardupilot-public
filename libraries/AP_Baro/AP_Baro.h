@@ -165,6 +165,10 @@ public:
     // airspeed sensor) to be used as the temperature source
     void set_external_temperature(float temperature);
 
+    // the outside air temperature in degrees C, only when it was measured in
+    // the last 10 seconds (set_external_temperature)
+    bool get_measured_air_temperature(float &temperature) const;
+
     // get last time sample was taken (in ms)
     uint32_t get_last_update(void) const { return get_last_update(_primary); }
     uint32_t get_last_update(uint8_t instance) const { return sensors[instance].last_update_ms; }

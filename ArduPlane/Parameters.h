@@ -3,6 +3,7 @@
 #define AP_PARAM_VEHICLE_NAME plane
 
 #include <AP_Common/AP_Common.h>
+#include "lift_weight.h"
 
 // Global parameter class.
 //
@@ -566,6 +567,11 @@ public:
 #if AP_PLANE_OFFBOARD_GUIDED_SLEW_ENABLED
     // guided yaw heading PID
     AC_PID guidedHeading{5000.0,  0.0,   0.0, 0 ,  10.0,   5.0,  5.0 ,  5.0  , 0.0};
+#endif
+
+#if HAL_QUADPLANE_ENABLED
+    // weight from the lift motors
+    LiftWeight lift_weight;
 #endif
 
     AP_Float guided_timeout;

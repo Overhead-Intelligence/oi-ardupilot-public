@@ -439,17 +439,17 @@ void AP_TECS::_update_speed(float DT)
         _TASmax += _DT * velRateMax;
     }
     _TASmax   = MIN(_TASmax, aparm.airspeed_max * EAS2TAS);
-    _TASmin   = aparm.airspeed_min * EAS2TAS;
+    _TASmin   = aparm.get_airspeed_min() * EAS2TAS;
 
     if (_landing.is_on_final() && is_positive(aparm.airspeed_stall)) {
-        _TASmin = aparm.airspeed_stall * EAS2TAS;
+        _TASmin = aparm.get_airspeed_stall() * EAS2TAS;
     }
 
     if (aparm.stall_prevention) {
         // when stall prevention is active we raise the minimum
         // airspeed based on aerodynamic load factor
         if (is_positive(aparm.airspeed_stall)) {
-            _TASmin = MAX(_TASmin, aparm.airspeed_stall*EAS2TAS*sqrtf(_load_factor));
+            _TASmin = MAX(_TASmin, aparm.get_airspeed_stall()*EAS2TAS*sqrtf(_load_factor));
         } else {
             _TASmin *= sqrtf(_load_factor);
         }
