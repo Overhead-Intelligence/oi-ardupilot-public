@@ -4925,7 +4925,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.set_rc(1, 1500)
         self.set_rc(2, 1500)
 
-        self.change_mode('FBWA')
+        # the tune ends more than 1000m up, and at TECS_SINK_MAX the way home
+        # is only just long enough to lose that. Go home in RTL, which circles
+        # until it is down, or some runs start the landing far too high and
+        # glide on past the landing point
+        self.change_mode('RTL')
+        self.wait_altitude(90, 110, relative=True, timeout=tdelta+240)
         self.fly_home_land_and_disarm(timeout=tdelta+240)
 
     def AutotuneFiltering(self):
