@@ -868,6 +868,20 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.delay_sim_time(3)
         self.context_pop()
 
+        # at AIRSPEED_MAX and above TECS needs the nose up to slow down: with
+        # the same large margin the pitch limit must now stay off
+        self.start_subtest("turn faster than AIRSPEED_MAX")
+        settle()
+        self.context_push()
+        self.context_set_speedup(5)
+        self.set_parameters({
+            "STALL_LF_MARGIN": 4,
+            "AIRSPEED_MAX": 15,
+        })
+        self.set_rc_from_map({1: 2000})
+        self.delay_sim_time(3)
+        self.context_pop()
+
         # the roll limit alone makes it worse: the nose goes on rising. So
         # it must not act without the pitch limit
         self.start_subtest("bank overshoot, the roll limit without the pitch limit")
@@ -910,8 +924,9 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # raised the minimum airspeed, but not over AIRSPEED_MAX; the roll
         # limit and the pitch limit must both have acted, but not the roll
         # limit alone; the roll limit must have kept its 25 degree floor, and
-        # the pitch cap must have come back no faster than 15 deg/s and be
-        # gone in FBWA. STLP is only written with STALL_OPTIONS set
+        # the pitch cap must have come back no faster than 15 deg/s, be gone
+        # in FBWA and stay off above AIRSPEED_MAX. STLP is only written with
+        # STALL_OPTIONS set
         dfreader = self.dfreader_for_current_onboard_log()
         airspeed_max = self.get_parameter("AIRSPEED_MAX")
         samples = 0
@@ -931,6 +946,10 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         fbwa_us = None
         fbwa_capped = False
         fbwa_left = 0
+        # samples above AIRSPEED_MAX that call for the pitch limit, and that
+        # had it
+        fast_wanted = 0
+        fast_acted = 0
         # samples with the roll limit alone that call for it, and that had it
         alone_wanted = 0
         alone_acted = 0
@@ -959,6 +978,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 most = max((params["AIRSPEED_MAX"] / params["AIRSPEED_MIN"])**2, m.NCmd)
                 measured_over = max(measured_over, m.NSus - most)
                 asked_over = max(asked_over, m.NTecs - most)
+                continue
+            if params["AIRSPEED_MAX"] == 15:
+                last = None
+                if m.As > 15.5 and m.NPred > m.NAl:
+                    fast_wanted += 1
+                    fast_acted += m.Act & 2 > 0
                 continue
             if params["STALL_OPTIONS"] == 2:
                 last = None
@@ -997,6 +1022,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("STLP: without AIRSPEED_STALL, load %.2f over what AIRSPEED_MAX allows, TECS given %.2f over" %
                       (measured_over, asked_over))
         self.progress("STLP: pitch cap on when FBWA began: %s, and in %u samples after" % (fbwa_capped, fbwa_left))
+        self.progress("STLP: pitch limit above AIRSPEED_MAX wanted in %u samples, active in %u" %
+                      (fast_wanted, fast_acted))
         self.progress("STLP: roll limit without the pitch limit wanted in %u samples, active in %u" %
                       (alone_wanted, alone_acted))
         if samples == 0:
@@ -1019,6 +1046,10 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if fbwa_left > 0:
             raise NotAchievedException("the pitch cap stayed on in FBWA, where the limit does not run (%u samples)" %
                                        fbwa_left)
+        if fast_wanted == 0:
+            raise NotAchievedException("test setup: nothing called for the pitch limit above AIRSPEED_MAX")
+        if fast_acted > 0:
+            raise NotAchievedException("the pitch limit acted above AIRSPEED_MAX (%u samples)" % fast_acted)
         if alone_wanted == 0:
             raise NotAchievedException("test setup: nothing called for the roll limit without the pitch limit")
         if alone_acted > 0:
