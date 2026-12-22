@@ -796,12 +796,17 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
 
         def settle():
-            # level off and hold height between segments
-            self.set_rc_from_map({1: 1500, 2: 1500})
+            # steady level flight at about 17 m/s before each segment: in
+            # FBWB the throttle stick sets the airspeed. For several seconds
+            # after LOITER the nose still swings by 20 degrees and the load
+            # by 2 g, with or without the protection. At mid stick (22 m/s)
+            # the wing can take nearly all these maneuvers ask of it, and
+            # the limits have little to do
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1190})
             self.change_mode('LOITER')
             self.delay_sim_time(20)
             self.change_mode('FBWB')
-            self.delay_sim_time(5)
+            self.delay_sim_time(20)
 
         results = {}
         for options in (0, 15):
@@ -841,18 +846,17 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         (over0, pull0), (over1, pull1) = results[0], results[15]
         if over0[1] < 5:
             raise NotAchievedException("test setup: no bank overshoot without protection (%.0f deg)" % over0[1])
-        # in the reversals the protection lowers the load by less than two
-        # unprotected passes differ (-0.02 to +0.05), once TECS measures its
-        # speed derivative along the flight path, so only require that it
-        # does not raise it. The pull below must show the reduction
-        if over1[0] > over0[0] + 0.03:
-            raise NotAchievedException("protection raised the load in bank overshoots (%.2f vs %.2f)" %
-                                       (over1[0], over0[0]))
-        if pull1[0] > pull0[0] - 0.1:
-            raise NotAchievedException("protection did not reduce the load in a pull (%.2f vs %.2f)" %
-                                       (pull1[0], pull0[0]))
+        for what, off, on in ("bank overshoots", over0, over1), ("a pull", pull0, pull1):
+            if off[0] < 1.05:
+                raise NotAchievedException("test setup: %s without protection stayed below the stall (%.2f)" %
+                                           (what, off[0]))
+            if on[0] > off[0] - 0.1:
+                raise NotAchievedException("protection did not reduce the load in %s (%.2f vs %.2f)" %
+                                           (what, on[0], off[0]))
 
-        self.fly_home_land_and_disarm()
+        # the last pull ends up to 2 km from home, and the way back can take
+        # a few seconds longer than the default 120
+        self.fly_home_land_and_disarm(timeout=300)
 
         # the limits themselves, from the log: the roll limit and the pitch
         # limit must both have acted, and the roll limit must have kept its
