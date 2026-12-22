@@ -573,7 +573,7 @@ const AP_Param::GroupInfo QuadPlane::var_info2[] = {
     // @Bitmask: 1: Disable thrust loss detection in transtions and fixed wing modes. Thrust loss detection will only run in VTOL modes.
     AP_GROUPINFO("THRST_LOSS_OPT", 42, QuadPlane, thrust_loss.options, 0),
 
-    // indices 56 to 60 leave room for parameters upstream adds after 42
+    // indices 56 to 62 leave room for parameters upstream adds after 42
 
     // @Param: TRANS_HOLD
     // @DisplayName: Forward transition attitude hold
@@ -615,6 +615,23 @@ const AP_Param::GroupInfo QuadPlane::var_info2[] = {
     // @Increment: 0.05
     // @User: Advanced
     AP_GROUPINFO("TRANS_LIFT", 60, QuadPlane, trans_hold.lift_max, 0),
+
+    // @Param: TRANS_FADE
+    // @DisplayName: Transition roll and pitch gain fade
+    // @Description: Separate lift thrust aircraft only. Fraction of the VTOL roll and pitch rate controller gains left while the wing flies the aircraft in a transition. The control surfaces and the lift motors both answer the same rate error in a transition, and together they can oscillate. In a forward transition the gains go down as the airspeed nears AIRSPEED_MIN and the lift motors unload. In a back transition they start low and come back as the lift motors take the load, and in Q_TRANS_FADE_T at the latest. Without a healthy airspeed sensor, with the lift motors above 80% of the hover throttle, and in Q-assist the gains stay full. 1 turns the fade off.
+    // @Range: 0.2 1
+    // @Increment: 0.05
+    // @User: Advanced
+    AP_GROUPINFO("TRANS_FADE", 61, QuadPlane, trans_fade.gain, 1),
+
+    // @Param: TRANS_FADE_T
+    // @DisplayName: Back transition gain fade time
+    // @Description: The gains that Q_TRANS_FADE turns down are full again this long after the lift motors start in a back transition, whatever the airspeed and the lift motor load are. 0 keeps full gains in back transitions.
+    // @Units: s
+    // @Range: 0 15
+    // @Increment: 0.5
+    // @User: Advanced
+    AP_GROUPINFO("TRANS_FADE_T", 62, QuadPlane, trans_fade.back_time_s, 6),
 
     AP_GROUPEND
 };
@@ -1765,6 +1782,9 @@ void SLT_Transition::update()
 
     case State::DONE:
         quadplane.set_desired_spool_state(AP_Motors::DesiredSpoolState::SHUT_DOWN);
+        if (plane.is_flying()) {
+            fade_wing_ms = now;
+        }
         motors->output();
         set_last_fw_pitch();
         in_forced_transition = false;
@@ -2117,6 +2137,7 @@ void QuadPlane::motors_output(bool run_rate_controller)
         motors->set_dt_s(last_loop_time_s);
         attitude_control->set_dt_s(last_loop_time_s);
         pos_control->set_dt_s(last_loop_time_s);
+        transition->fade_rate_gains();
         attitude_control->rate_controller_run();
         // reset sysid and other temporary inputs
         attitude_control->rate_controller_target_reset();
@@ -4506,6 +4527,57 @@ bool SLT_Transition::completion_allowed(uint32_t now_ms, uint8_t &blocked) const
 }
 
 /*
+  gain fade of Q_TRANS_FADE. The multipliers reset after every run of the rate
+  controller, so the gains are full again when this is not called
+ */
+void SLT_Transition::fade_rate_gains()
+{
+    fade_scale = 1.0;
+    const float gain = quadplane.trans_fade.gain;
+    if (!is_positive(gain) || gain >= 1 || quadplane.tiltrotor.enabled() || quadplane.tailsitter.enabled()) {
+        fade.reset();
+        return;
+    }
+
+    const uint32_t now = AP_HAL::millis();
+    const bool vtol = quadplane.in_vtol_mode() || quadplane.in_vtol_airbrake();
+    if (vtol && fade_wing_ms != 0 && now - fade_wing_ms < 500 && plane.is_flying() &&
+        motors->get_spool_state() != AP_Motors::SpoolState::THROTTLE_UNLIMITED) {
+        // the back transition begins when the lift motors have started
+        fade_wing_ms = now;
+        fade.start_back();
+    }
+
+    TransitionFade::Input in {};
+    in.back_time_s = quadplane.trans_fade.back_time_s;
+    in.forward = !vtol && from_vtol && !in_forced_transition && transition_state != State::DONE;
+    in.back = vtol && fade_wing_ms != 0 && now - fade_wing_ms < in.back_time_s * 1000;
+    in.airspeed_ok = quadplane.ahrs.using_airspeed_sensor() && quadplane.ahrs.airspeed_EAS(in.airspeed);
+    in.airspeed_min = plane.aparm.airspeed_min;
+    in.lift_load = motors->get_throttle() / MAX(motors->get_throttle_hover(), 0.1f);
+    in.elapsed_s = (now - (vtol ? fade_wing_ms : transition_start_ms)) * 0.001f;
+    in.min_time_s = MAX(quadplane.trans_hold.min_time_s, 2);
+    in.dt = (now - fade_update_ms) * 0.001f;
+    fade_update_ms = now;
+    if (in.dt > 0.5) {
+        // the lift motors were off
+        in.dt = 0;
+        if (!in.back) {
+            fade.reset();
+        }
+    }
+
+    fade_scale = 1.0 - fade.update(in) * (1.0 - gain);
+    const Vector3f scale{fade_scale, fade_scale, 1.0};
+    quadplane.attitude_control->set_PD_scale_mult(scale);
+    quadplane.attitude_control->set_I_scale_mult(scale);
+
+    if (in.back) {
+        log_transition(in.airspeed_ok ? in.airspeed : 0, 0);
+    }
+}
+
+/*
   QTRN log message, 10 Hz during a forward transition from VTOL
  */
 void SLT_Transition::log_transition(float aspeed, uint8_t blocked)
@@ -4521,7 +4593,7 @@ void SLT_Transition::log_transition(float aspeed, uint8_t blocked)
 
     // @LoggerMessage: QTRN
     // @Vehicles: Plane
-    // @Description: Forward transition from VTOL: attitude hold (Q_TRANS_HOLD) and completion checks (Q_TRANS_MIN_T, Q_TRANS_LIFT)
+    // @Description: Transition: attitude hold (Q_TRANS_HOLD), completion checks (Q_TRANS_MIN_T, Q_TRANS_LIFT) and gain fade (Q_TRANS_FADE). Back transitions are logged when the fade is on
     // @Field: TimeUS: Time since system startup
     // @Field: St: transition state: 0 airspeed wait, 1 timer, 2 done
     // @Field: Hold: 1 while the attitude hold runs
@@ -4531,8 +4603,10 @@ void SLT_Transition::log_transition(float aspeed, uint8_t blocked)
     // @Field: Lift: lift throttle over hover throttle
     // @Field: Blk: completion checks holding the transition: bit 0 minimum time, bit 1 lift throttle
     // @Field: Asp: airspeed estimate
-    AP::logger().WriteStreaming("QTRN", "TimeUS,St,Hold,HdgT,HdgE,YScl,Lift,Blk,Asp",
-                                "s--hd---n", "F--00---0", "QBBffffBf",
+    // @Field: RPS: VTOL roll and pitch gain scale of the gain fade
+    // @Field: VT: 1 in a VTOL mode (back transition)
+    AP::logger().WriteStreaming("QTRN", "TimeUS,St,Hold,HdgT,HdgE,YScl,Lift,Blk,Asp,RPS,VT",
+                                "s--hd---n--", "F--00---0--", "QBBffffBffB",
                                 AP_HAL::micros64(),
                                 uint8_t(transition_state),
                                 uint8_t(attitude_hold_active()),
@@ -4541,7 +4615,9 @@ void SLT_Transition::log_transition(float aspeed, uint8_t blocked)
                                 hold_yaw_scale,
                                 lift,
                                 blocked,
-                                aspeed);
+                                aspeed,
+                                fade_scale,
+                                uint8_t(quadplane.in_vtol_mode() || quadplane.in_vtol_airbrake()));
 #endif
 }
 

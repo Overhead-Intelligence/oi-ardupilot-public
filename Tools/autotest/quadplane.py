@@ -2389,6 +2389,92 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
 
         self.wait_disarmed(timeout=60)
 
+    def TransitionGainFade(self):
+        '''Q_TRANS_FADE turns the VTOL roll and pitch gains down while the wing flies'''
+        wps = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF, 0, 0, 30),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 800, 0, 50),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 800, 200, 50),
+        ])
+        self.set_parameters({
+            'Q_TRANS_FADE_T': 6,
+            'LOG_DISARMED': 0,
+        })
+
+        def fly(fade, stuck_pitot=False):
+            '''forward and back transition, returns the QTRN and ATT messages'''
+            self.set_parameter('Q_TRANS_FADE', fade)
+            # every flight starts at the same place and has its own log
+            self.reboot_sitl()
+            self.context_clear_collection('STATUSTEXT')
+            self.check_mission_upload_download(wps)
+            self.change_mode('AUTO')
+            self.wait_ready_to_arm()
+            self.arm_vehicle()
+            if stuck_pitot:
+                self.wait_altitude(15, 60, relative=True, timeout=120)
+                self.set_parameter('SIM_ARSPD_FAIL', 25)
+            self.wait_statustext('Transition done', check_context=True, timeout=120)
+            self.set_parameter('SIM_ARSPD_FAIL', 0)
+            self.delay_sim_time(20)
+            self.change_mode('QLOITER')
+            self.set_rc(3, 1500)
+            self.delay_sim_time(15)
+            self.change_mode('QLAND')
+            self.wait_disarmed(timeout=180)
+            self.zero_throttle()
+            dfreader = self.dfreader_for_current_onboard_log()
+            msgs = {'QTRN': [], 'ATT': []}
+            while True:
+                m = dfreader.recv_match(type=['QTRN', 'ATT'])
+                if m is None:
+                    break
+                msgs[m.get_type()].append(m)
+            return msgs['QTRN'], msgs['ATT']
+
+        def worst_error(att, start_us, end_us):
+            return max(max(abs(m.Roll - m.DesRoll), abs(m.Pitch - m.DesPitch))
+                       for m in att if start_us <= m.TimeUS <= end_us)
+
+        self.context_collect('STATUSTEXT')
+
+        self.start_subtest("Fade off: full gains")
+        qtrn, att = fly(1)
+        if min(m.RPS for m in qtrn) < 1:
+            raise NotAchievedException("gains scaled with the fade off")
+        forward = [m for m in qtrn if not m.VT]
+        off_error = worst_error(att, forward[0].TimeUS, forward[-1].TimeUS)
+
+        self.start_subtest("Fade on: down on the wing, full in the hover")
+        qtrn, att = fly(0.4)
+        first = next(m for m in qtrn if m.RPS < 1).TimeUS
+        forward = [m for m in qtrn if not m.VT]
+        back = [m for m in qtrn if m.VT]
+        on_error = worst_error(att, forward[0].TimeUS, forward[-1].TimeUS)
+        self.progress("forward: lowest gain %.2f, full for the first %.1f s" % (
+            min(m.RPS for m in forward), (first - forward[0].TimeUS) * 1e-6))
+        self.progress("worst attitude error %.1f deg, %.1f with full gains" % (on_error, off_error))
+        self.progress("back: gain %.2f at the start, full after %.1f s" % (
+            back[0].RPS, (next(m for m in back if m.RPS > 0.99).TimeUS - back[0].TimeUS) * 1e-6))
+        if min(m.RPS for m in forward) > 0.45:
+            raise NotAchievedException("gains did not go down in the forward transition")
+        for m in qtrn:
+            if m.RPS < 0.99 and m.Lift > 0.95:
+                raise NotAchievedException("gains at %.2f with the lift motors at %.2f of hover" % (m.RPS, m.Lift))
+        if back[0].RPS > 0.6:
+            raise NotAchievedException("gains did not start low in the back transition")
+        if back[-1].RPS < 0.95:
+            raise NotAchievedException("gains still at %.2f after Q_TRANS_FADE_T" % back[-1].RPS)
+        if on_error > off_error + 5:
+            raise NotAchievedException("attitude error %.1f deg with the fade, %.1f without" % (on_error, off_error))
+
+        self.start_subtest("A pitot stuck high keeps full gains while the lift motors carry the aircraft")
+        qtrn, att = fly(0.4, stuck_pitot=True)
+        loaded = [m for m in qtrn if not m.VT and m.Lift > 0.95]
+        self.progress("%u samples with the lift motors loaded, lowest gain %.2f" % (len(loaded), min(m.RPS for m in loaded)))
+        if min(m.RPS for m in loaded) < 0.99:
+            raise NotAchievedException("a stuck pitot turned the gains down in a hover")
+
     def TransitionAttitudeHold(self):
         '''Q_TRANS_HOLD holds attitude and a soft heading in the forward transition'''
         hdg_err_max = 15
@@ -3784,6 +3870,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.mavlink_MAV_CMD_DO_VTOL_TRANSITION,
             self.TransitionMinThrottle,
             self.BackTransitionMinThrottle,
+            self.TransitionGainFade,
             self.TransitionAttitudeHold,
             self.TransitionLiftCheck,
             self.MAV_CMD_NAV_TAKEOFF,
