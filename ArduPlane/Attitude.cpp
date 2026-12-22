@@ -773,6 +773,15 @@ void Plane::update_measured_load_factor(void)
     const float dt = (now_ms - stall_prot.last_update_ms) * 0.001f;
     stall_prot.last_update_ms = now_ms;
 
+    if (now_ms - stall_prot.last_pitch_ms > 500) {
+        // the pitch limit has not run for a while: FBWA, STABILIZE and other
+        // modes that do not take their pitch from TECS, and the VTOL landing
+        // approach, which takes it from TECS directly. Its cap and its
+        // flags mean nothing now, in the log or on the way back
+        stall_prot.pitch_cap_deg = 90;
+        stall_prot.active &= ~6U;
+    }
+
     // specific force along body Z: -1 g in level flight
     const float n_raw = constrain_float(-ahrs.get_accel().z / GRAVITY_MSS, -2.0f, 6.0f);
     if (dt <= 0 || dt > 0.5f) {
@@ -871,6 +880,10 @@ void Plane::apply_load_factor_pitch_limit(void)
 {
     const uint32_t now_ms = AP_HAL::millis();
     const float dt = constrain_float((now_ms - stall_prot.last_pitch_ms) * 0.001f, 0, 0.5f);
+    if (now_ms - stall_prot.last_pitch_ms > 500) {
+        // not called for a while: a cap left from before means nothing now
+        stall_prot.pitch_cap_deg = 90;
+    }
     stall_prot.last_pitch_ms = now_ms;
     stall_prot.active &= ~6U;
     if (!stall_prot.measured_valid || !stall_option_enabled(2) || !is_positive(aparm.airspeed_stall)) {
