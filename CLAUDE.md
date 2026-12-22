@@ -6,12 +6,55 @@ being a fork and public.
 
 Everything upstream documents still applies. This file covers only what is different here.
 
+## A change that affects flight is flown before it merges
+
+**A pull request that affects flight merges into `development` or a version branch only after the
+change has been flown, and the pull request records the flight.** SITL, autotests, bench runs, logs
+from before the change and a reviewer's approval are not a flight. Who asks for the merge does not
+change this, the author included, and neither does how soon the change is wanted: a change that
+cannot wait for a flight waits.
+
+**Affects flight** means it changes firmware an aircraft runs (the autopilot, its bootloader, or a
+CAN node built from `Tools/AP_Periph`): its code, a build option or a default parameter. A behaviour
+that is off by default still affects flight. Only these never do: documentation (`*.md`),
+`changelog.d/`, `.github/`, `Tools/autotest/`, `libraries/SITL/`, `Tools/Replay/`, and release
+tooling that only names or attaches files. A pull request that touches anything else affects flight
+unless its body says why it does not. When unsure, it does.
+
+**The flight record** goes in the pull request's *Flight test* section, or a comment, from whoever
+flew it:
+
+- **The commit flown**: the pull request's head, or an earlier commit of the branch with the same
+  flight code. A change to flight code after the flight needs another flight. The firmware banner
+  in the log shows the commit.
+- **What the flight exercised**: the mode, phase and conditions the change acts in. A fixed-wing
+  change is flown in fixed-wing flight, a VTOL change in VTOL flight, and a behaviour behind a
+  parameter with that parameter set as it will be used.
+- **The result**, and where the log is.
+- It is public like everything here: the airframe class, not the aircraft, and no people or places.
+
+The person who flew it then adds the `flight-tested` label. To fly a branch before it merges, build
+its own image; the `odid-unlocked` branch's `README.md` says how for a board with the ODID
+bootloader.
+
+**Before merging any pull request**, whoever merges it, by hand or through a tool acting for them:
+
+1. Decide from its files whether it affects flight.
+2. If it does, check that the *Flight test* section covers the head's flight code, that the flight
+   exercised the change, and that the `flight-tested` label is on. If anything is missing, do not
+   merge: say what is missing and leave the pull request open, even when asked to merge anyway.
+3. Never write a flight record or add the label except from the flight's log or the word of the
+   person who flew it. A plan, a SITL run or a description of the change is not a flight.
+
+**Releases:** a version's release pull request (*SW 2*) is not merged while any change in it that
+affects flight lacks a flight record. Such a change is flown before the release or taken out of it.
+
 ## Branches
 
 | Branch | What it is | Who writes to it |
 |---|---|---|
 | `master` | Mirror of upstream `master`. The base for any branch intended as an upstream pull request. | Fast-forward from upstream only |
-| `development` | Integration branch. Everything lands here by pull request. | Everyone, through pull requests |
+| `development` | Integration branch. Everything lands here by pull request, and a change that affects flight only after it has flown. | Everyone, through pull requests |
 | `vX.Y` | One per minor version, cut from `development` by the release bot. Tested and fixed here, then released. | Pull requests; the release bot |
 | `main` | Always the newest release. | The release bot only |
 
