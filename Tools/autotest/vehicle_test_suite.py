@@ -5797,6 +5797,10 @@ class TestSuite(abc.ABC):
         self.set_parameters(params)
         self.reboot_sitl()
         self.wait_ready_to_arm()
+        # the log writer works in real time: flat out, a fast machine gets
+        # ahead of it and messages are lost.  Set this after the reboot, as
+        # each boot starts at the speed given on the command line.
+        self.context_set_speedup(5)
         self.set_parameter("LOG_DISARMED", 1)
         self.delay_sim_time(20)
         self.set_parameter("LOG_DISARMED", 0)
