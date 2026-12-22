@@ -730,33 +730,21 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("flying home")
         self.fly_home_land_and_disarm()
 
-    def _accel_stall_sample(self, duration, stall_speed, rc_steps=None, step_period=None):
-        '''sample for duration seconds, optionally stepping the RC inputs
-        through rc_steps every step_period seconds. Returns the mean of the
-        highest tenth of the samples of the load factor over the load
-        available at the airspeed, n / (airspeed / stall_speed)^2, and the
-        peak bank overshoot. The single highest sample is not used: it is
-        one raw accelerometer reading, and varies between identical runs
-        by more than the protection changes it'''
+    def _accel_stall_sample(self, stall_speed, rc_steps, step_period):
+        '''move the sticks through rc_steps, step_period seconds each. Returns
+        the mean of the highest tenth of the samples of the load factor over
+        the load available at the airspeed, n / (airspeed / stall_speed)^2,
+        and the peak bank overshoot. The single highest sample is not used:
+        it is one raw accelerometer reading, and varies between identical
+        runs by more than the protection changes it'''
         ratios = []
         peak_overshoot = 0
         nav_roll = None
         airspeed = None
-        tstart = self.get_sim_time()
-        step = -1
-        while True:
-            now = self.get_sim_time_cached()
-            if now - tstart > duration:
-                break
-            if rc_steps is not None:
-                want = int((now - tstart) / step_period) % len(rc_steps)
-                if want != step:
-                    step = want
-                    self.set_rc_from_map(rc_steps[step], quiet=True)
-            m = self.mav.recv_match(type=['SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD'],
-                                    blocking=True, timeout=1)
-            if m is None:
-                continue
+        first_ms = None
+
+        def sample(mav, m):
+            nonlocal peak_overshoot, nav_roll, airspeed, first_ms
             t = m.get_type()
             if t == 'VFR_HUD':
                 airspeed = m.airspeed
@@ -765,10 +753,28 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 ratios.append(n / (airspeed / stall_speed)**2)
             elif t == 'NAV_CONTROLLER_OUTPUT':
                 nav_roll = m.nav_roll
-            elif t == 'ATTITUDE' and nav_roll is not None and now - tstart > 1:
-                roll = math.degrees(m.roll)
-                if roll * nav_roll > 0:
-                    peak_overshoot = max(peak_overshoot, abs(roll) - abs(nav_roll))
+            elif t == 'ATTITUDE':
+                if first_ms is None:
+                    first_ms = m.time_boot_ms
+                if nav_roll is not None and m.time_boot_ms - first_ms > 1000:
+                    roll = math.degrees(m.roll)
+                    if roll * nav_roll > 0:
+                        peak_overshoot = max(peak_overshoot, abs(roll) - abs(nav_roll))
+
+        # the load peaks about a second after the sticks move. So watch from
+        # before they do, in a hook, as moving them and waiting throws
+        # messages away; and at 5x, as at full speedup the messages can lag
+        # by more than a second on a slow or busy machine
+        self.context_push()
+        self.context_set_speedup(5)
+        self.install_message_hook_context(sample)
+        for rc in rc_steps:
+            tstart = self.get_sim_time()
+            self.set_rc_from_map(rc, quiet=True)
+            while self.get_sim_time(drain_mav=False) - tstart < step_period:
+                pass
+        self.context_pop()
+
         if len(ratios) < 50:
             raise NotAchievedException("too few load samples (%u)" % len(ratios))
         ratios.sort()
@@ -808,11 +814,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.change_mode('FBWB')
             self.delay_sim_time(20)
 
-        results = {}
-        for options in (0, 15):
-            self.set_parameter("STALL_OPTIONS", options)
-
-            self.start_subtest("bank overshoot, STALL_OPTIONS=%u" % options)
+        def bank_reversals():
             settle()
             self.context_push()
             # an underdamped roll loop: each full-stick reversal overshoots
@@ -824,23 +826,69 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 "RLL_RATE_I": 0.8,
                 "RLL_RATE_IMAX": 1,
             })
-            overshoot = self._accel_stall_sample(
-                24, stall_speed,
-                rc_steps=[{1: 1000}, {1: 2000}],
-                step_period=4)
+            ret = self._accel_stall_sample(stall_speed, [{1: 1000}, {1: 2000}] * 3, 4)
             self.context_pop()
+            return ret
+
+        results = {}
+        for options in (0, 15):
+            self.set_parameter("STALL_OPTIONS", options)
+
+            self.start_subtest("bank overshoot, STALL_OPTIONS=%u" % options)
+            overshoot = bank_reversals()
 
             self.start_subtest("pull in a bank, STALL_OPTIONS=%u" % options)
             settle()
             # full right roll, and full up elevator for a climb: TECS pulls
             # more than the 45 degree bank needs
-            self.set_rc_from_map({1: 2000, 2: 1000})
-            pull = self._accel_stall_sample(5, stall_speed)
+            pull = self._accel_stall_sample(stall_speed, [{1: 2000, 2: 1000}], 5)
 
             results[options] = (overshoot, pull)
             self.progress("STALL_OPTIONS=%u: reversals high load/available %.2f, peak overshoot %.0f deg; "
                           "pull high load/available %.2f" %
                           (options, overshoot[0], overshoot[1], pull[0]))
+
+        # FBWA takes its pitch from the stick and does not run the pitch
+        # limit: change to it with the limit on. A large margin keeps it on
+        # in a 45 degree bank until the aircraft has sped up, some 7 seconds.
+        # What is left of the limit must be gone from the log half a second
+        # after the change
+        self.start_subtest("into FBWA with the pitch limit on")
+        settle()
+        self.context_push()
+        self.context_set_speedup(5)
+        self.set_parameters({
+            "STALL_OPTIONS": 4,
+            "STALL_LF_MARGIN": 4,
+        })
+        self.set_rc_from_map({1: 2000})
+        self.delay_sim_time(3)
+        self.change_mode('FBWA')
+        self.set_rc_from_map({1: 1500})
+        self.delay_sim_time(3)
+        self.context_pop()
+
+        # the roll limit alone makes it worse: the nose goes on rising. So
+        # it must not act without the pitch limit
+        self.start_subtest("bank overshoot, the roll limit without the pitch limit")
+        self.context_push()
+        self.set_parameter("STALL_OPTIONS", 2)
+        bank_reversals()
+        self.context_pop()
+
+        # without AIRSPEED_STALL, its default, only the minimum airspeed
+        # follows the measured load, from AIRSPEED_MIN: a pull must not ask
+        # TECS for more than AIRSPEED_MAX. The log below shows what it asked
+        self.start_subtest("pull in a bank, without AIRSPEED_STALL")
+        self.context_push()
+        self.set_parameters({
+            "AIRSPEED_STALL": 0,
+            "AIRSPEED_MIN": 17,
+            "AIRSPEED_MAX": 20,
+        })
+        settle()
+        self._accel_stall_sample(stall_speed, [{1: 2000, 2: 1000}], 5)
+        self.context_pop()
 
         settle()
         (over0, pull0), (over1, pull1) = results[0], results[15]
@@ -858,36 +906,128 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # a few seconds longer than the default 120
         self.fly_home_land_and_disarm(timeout=300)
 
-        # the limits themselves, from the log: the roll limit and the pitch
-        # limit must both have acted, and the roll limit must have kept its
-        # 25 degree floor. STLP is only written with STALL_OPTIONS set
+        # the limits themselves, from the log: the measured load must have
+        # raised the minimum airspeed, but not over AIRSPEED_MAX; the roll
+        # limit and the pitch limit must both have acted, but not the roll
+        # limit alone; the roll limit must have kept its 25 degree floor, and
+        # the pitch cap must have come back no faster than 15 deg/s and be
+        # gone in FBWA. STLP is only written with STALL_OPTIONS set
         dfreader = self.dfreader_for_current_onboard_log()
+        airspeed_max = self.get_parameter("AIRSPEED_MAX")
         samples = 0
+        speed_raised = 0
         roll_limited = 0
         pitch_limited = 0
         lowest_roll_limit = 90
+        # the pitch cap may come back at 15 deg/s and no faster, while the
+        # allowed load is under 2.5 g and the airspeed under AIRSPEED_MAX
+        release_rates = []
+        last = None
+        # how far the measured load, and the load TECS was given, went over
+        # what AIRSPEED_MAX allows while AIRSPEED_STALL was 0
+        params = {}
+        params_us = 0
+        # was the pitch cap on when FBWA began, and in how many samples after
+        fbwa_us = None
+        fbwa_capped = False
+        fbwa_left = 0
+        # samples with the roll limit alone that call for it, and that had it
+        alone_wanted = 0
+        alone_acted = 0
+        measured_over = 0
+        asked_over = 0
         while True:
-            m = dfreader.recv_match(type='STLP')
+            m = dfreader.recv_match(type=['STLP', 'PARM', 'MODE'])
             if m is None:
                 break
+            if m.get_type() == 'MODE':
+                fbwa_us = m.TimeUS if m.ModeNum == 5 else None
+                continue
+            if m.get_type() == 'PARM':
+                if m.Name.startswith(("AIRSPEED_", "STALL_")):
+                    params[m.Name] = m.Value
+                    params_us = m.TimeUS
+                continue
             if not m.V:
+                last = None
+                continue
+            if params["AIRSPEED_STALL"] == 0:
+                last = None
+                if m.TimeUS - params_us < 1000000:
+                    # may still hold the load factor from before the change
+                    continue
+                most = max((params["AIRSPEED_MAX"] / params["AIRSPEED_MIN"])**2, m.NCmd)
+                measured_over = max(measured_over, m.NSus - most)
+                asked_over = max(asked_over, m.NTecs - most)
+                continue
+            if params["STALL_OPTIONS"] == 2:
+                last = None
+                if m.TimeUS - params_us > 1000000:
+                    alone_wanted += m.NMeas > m.NAl * max(m.NCmd, 1)
+                    alone_acted += m.Act & 1
+                continue
+            if params["STALL_OPTIONS"] == 4:
+                last = None
+                if fbwa_us is None:
+                    fbwa_capped = m.PC < 90
+                elif m.TimeUS - fbwa_us > 700000:
+                    fbwa_left += m.PC < 90 or m.Act & 6 > 0
                 continue
             samples += 1
+            if m.NTecs > m.NCmd + 0.1:
+                speed_raised += 1
             if m.Act & 1:
                 roll_limited += 1
             if m.Act & 2:
                 pitch_limited += 1
             lowest_roll_limit = min(lowest_roll_limit, m.RL)
-        self.progress("STLP: %u samples, roll limit active in %u, pitch limit in %u, lowest roll limit %.1f deg" %
-                      (samples, roll_limited, pitch_limited, lowest_roll_limit))
+            slow = m.PC < 90 and m.NAl < 2.4 and m.As < airspeed_max - 0.5
+            if slow and last is not None:
+                dt = (m.TimeUS - last.TimeUS) * 1.0e-6
+                if 0 < dt < 0.2 and m.PC > last.PC:
+                    release_rates.append((m.PC - last.PC) / dt)
+            last = m if slow else None
+        self.progress("STLP: %u samples, minimum airspeed raised in %u, roll limit active in %u, pitch limit in %u, "
+                      "lowest roll limit %.1f deg" %
+                      (samples, speed_raised, roll_limited, pitch_limited, lowest_roll_limit))
+        release_rates.sort()
+        too_fast = len([r for r in release_rates if r > 20])
+        self.progress("STLP: pitch cap rising in %u samples, fastest %.1f deg/s, %u faster than 20 deg/s" %
+                      (len(release_rates), release_rates[-1] if release_rates else 0, too_fast))
+        self.progress("STLP: without AIRSPEED_STALL, load %.2f over what AIRSPEED_MAX allows, TECS given %.2f over" %
+                      (measured_over, asked_over))
+        self.progress("STLP: pitch cap on when FBWA began: %s, and in %u samples after" % (fbwa_capped, fbwa_left))
+        self.progress("STLP: roll limit without the pitch limit wanted in %u samples, active in %u" %
+                      (alone_wanted, alone_acted))
         if samples == 0:
             raise NotAchievedException("no STLP log messages with the measured load in use")
+        if speed_raised == 0:
+            raise NotAchievedException("the measured load never raised the minimum airspeed")
         if roll_limited == 0:
             raise NotAchievedException("dynamic roll limit never acted")
         if pitch_limited == 0:
             raise NotAchievedException("pitch limit never acted")
         if lowest_roll_limit < 24.9:
             raise NotAchievedException("dynamic roll limit went below its 25 degree floor (%.1f)" % lowest_roll_limit)
+        if len(release_rates) < 20:
+            raise NotAchievedException("too few samples of the pitch cap coming back (%u)" % len(release_rates))
+        if too_fast > len(release_rates) // 20:
+            raise NotAchievedException("pitch cap came back too fast (%u of %u samples over 20 deg/s, fastest %.1f)" %
+                                       (too_fast, len(release_rates), release_rates[-1]))
+        if not fbwa_capped:
+            raise NotAchievedException("test setup: the pitch limit was not on when FBWA began")
+        if fbwa_left > 0:
+            raise NotAchievedException("the pitch cap stayed on in FBWA, where the limit does not run (%u samples)" %
+                                       fbwa_left)
+        if alone_wanted == 0:
+            raise NotAchievedException("test setup: nothing called for the roll limit without the pitch limit")
+        if alone_acted > 0:
+            raise NotAchievedException("the roll limit acted without the pitch limit (%u samples)" % alone_acted)
+        if measured_over < 0.1:
+            raise NotAchievedException("test setup: without AIRSPEED_STALL the load stayed under what AIRSPEED_MAX allows")
+        if asked_over > 0.01:
+            raise NotAchievedException("without AIRSPEED_STALL, TECS was given %.2f more load than AIRSPEED_MAX allows" %
+                                       asked_over)
 
     def _mean_airspeed(self, duration):
         '''mean VFR_HUD airspeed over duration seconds of sim time'''
