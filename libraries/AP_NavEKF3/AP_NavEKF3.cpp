@@ -1454,6 +1454,18 @@ bool NavEKF3::setOriginLLH(const Location &loc)
     return ret;
 }
 
+// start the wind states again from a true airspeed that did not come from the
+// airspeed sensor
+void NavEKF3::resetWindFromAirspeed(float tas, float accuracy, float max_diff)
+{
+    if (!core) {
+        return;
+    }
+    for (uint8_t i=0; i<num_cores; i++) {
+        core[i].resetWindFromAirspeed(tas, accuracy, max_diff);
+    }
+}
+
 bool NavEKF3::setLatLng(const Location &loc, float posAccuracy, uint32_t timestamp_ms)
 {
 #if EK3_FEATURE_POSITION_RESET

@@ -1157,6 +1157,18 @@ bool AP_AHRS_DCM::get_unconstrained_airspeed_EAS(uint8_t airspeed_index, float &
     return false;
 }
 
+void AP_AHRS_DCM::reset_wind_from_airspeed(float eas, float max_diff)
+{
+    if (!_have_gps_lock) {
+        // the velocity then comes from the wind
+        return;
+    }
+    const float eas2tas = get_EAS2TAS();
+    if (fabsf((_last_velocity - _wind).length() - eas * eas2tas) > max_diff * eas2tas) {
+        _wind = _last_velocity - _dcm_matrix.colx() * (eas * eas2tas);
+    }
+}
+
 /*
   check if the AHRS subsystem is healthy
 */

@@ -157,6 +157,11 @@ public:
     // Returns true if the set was successful
     bool setLatLng(const Location &loc, float posErr, uint32_t timestamp_ms);
 
+    // start the wind states again from a true airspeed that did not come from
+    // the airspeed sensor, after the sensor was found wrong. A core whose wind
+    // gives an airspeed within max_diff of it keeps its wind. All in m/s
+    void resetWindFromAirspeed(float tas, float accuracy, float max_diff);
+
     // return estimated height above ground level
     // return false if ground height is not being estimated.
     bool getHAGL(float &HAGL) const;

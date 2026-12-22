@@ -160,6 +160,14 @@ public:
     bool healthy(uint8_t i) const;
     bool healthy(void) const { return healthy(primary); }
 
+    // the vehicle's own checks found the sensor wrong (or right again). A
+    // sensor with a fault is not healthy, so it is not used
+    void set_vehicle_fault(uint8_t i, bool fault) {
+        if (i < AIRSPEED_MAX_SENSORS) {
+            state[i].vehicle_fault = fault;
+        }
+    }
+
     // return true if all enabled sensors are healthy
     bool all_healthy(void) const;
     
@@ -294,6 +302,7 @@ private:
         float	corrected_pressure;
         uint32_t last_update_ms;
         bool	healthy;
+        bool    vehicle_fault;  // set by the vehicle, see set_vehicle_fault()
 
         // Pre-flight offset calibration
         struct {

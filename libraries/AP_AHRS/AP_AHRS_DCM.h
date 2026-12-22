@@ -80,6 +80,9 @@ public:
 
     void set_external_wind_estimate(float speed, float direction);
 
+    // see AP_AHRS::reset_wind_from_airspeed()
+    void reset_wind_from_airspeed(float eas, float max_diff);
+
     // return an airspeed estimate if available. return true
     // if we have an estimate
     bool airspeed_EAS(float &airspeed_ret) const override;

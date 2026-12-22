@@ -152,6 +152,33 @@ void NavEKF3_core::FuseAirspeed()
     }
 }
 
+/*
+  start the wind states again from a true airspeed that did not come from the
+  airspeed sensor. A sensor that reads wrong and is still fused ends up in the
+  wind states, and they keep its error after the sensor is switched off. One
+  that changed suddenly was turned away, and the wind is then still good. Not
+  written to the DAL log, so Replay does not see it.
+ */
+void NavEKF3_core::resetWindFromAirspeed(ftype tas, ftype accuracy, ftype max_diff)
+{
+    if (!statesInitialised || inhibitWindStates || treatWindStatesAsTruth || !yawAlignComplete) {
+        // when dead reckoning the wind is from before, and holds the velocity
+        return;
+    }
+    const Vector3F wind(stateStruct.wind_vel.x, stateStruct.wind_vel.y, 0);
+    if (fabsF((stateStruct.velocity - wind).length() - tas) < max_diff) {
+        return;
+    }
+    // the nose points along the air velocity, apart from a few degrees of sideslip
+    Vector3F euler;
+    stateStruct.quat.to_euler(euler.x, euler.y, euler.z);
+    const ftype tas_horizontal = sqrtF(MAX(sq(tas) - sq(stateStruct.velocity.z), 0.0f));
+    stateStruct.wind_vel.x = stateStruct.velocity.x - tas_horizontal * cosF(euler.z);
+    stateStruct.wind_vel.y = stateStruct.velocity.y - tas_horizontal * sinF(euler.z);
+    zeroStatesVarCov(22, 23);
+    P[22][22] = P[23][23] = constrain_ftype(sq(accuracy), WIND_VEL_VARIANCE_MIN, WIND_VEL_VARIANCE_MAX);
+}
+
 // select fusion of true airspeed measurements
 void NavEKF3_core::SelectTasFusion()
 {

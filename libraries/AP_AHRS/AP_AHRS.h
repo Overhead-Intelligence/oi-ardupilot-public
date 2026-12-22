@@ -146,6 +146,12 @@ public:
     }
 #endif
 
+    // the airspeed sensor was found wrong. Start the wind estimates of EKF3 and
+    // DCM again from an airspeed that did not come from it, where the wind gives
+    // an airspeed more than max_diff away from this one. eas, its accuracy (1
+    // sigma) and max_diff in m/s
+    void reset_wind_from_airspeed(float eas, float accuracy, float max_diff);
+
     // return the parameter AHRS_WIND_MAX in metres per second
     uint8_t get_max_wind() const {
         return _wind_max;

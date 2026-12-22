@@ -74,6 +74,15 @@ bool AP_Arming_Plane::pre_arm_checks(bool display_failure)
     // Check airspeed sensor
     ret &= AP_Arming::airspeed_checks(display_failure);
 #endif
+#if AP_PLANE_PITOT_CHECK_ENABLED
+    if (check_enabled(Check::AIRSPEED)) {
+        char buffer[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN+1] {};
+        if (!plane.g2.pitot_check.pre_arm_check(buffer, sizeof(buffer))) {
+            check_failed(Check::AIRSPEED, display_failure, "Airspeed %s", buffer);
+            ret = false;
+        }
+    }
+#endif
 
     if (plane.aparm.roll_limit < 3) {
         check_failed(display_failure, "ROLL_LIMIT_DEG too small (%.1f)", plane.aparm.roll_limit.get());

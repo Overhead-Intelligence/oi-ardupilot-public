@@ -2,6 +2,7 @@
 
 #define AP_PARAM_VEHICLE_NAME plane
 
+#include "pitot_check.h"
 #include <AP_Common/AP_Common.h>
 
 // Global parameter class.
@@ -586,6 +587,11 @@ public:
     AP_Int32        oneshot_mask;
     
     AP_Int8         axis_bitmask; // axes to be autotuned
+
+#if AP_PLANE_PITOT_CHECK_ENABLED
+    // airspeed sensor checks that need no GPS
+    PitotCheck pitot_check;
+#endif
 
 #if AP_RANGEFINDER_ENABLED
     // orientation of rangefinder to use for landing

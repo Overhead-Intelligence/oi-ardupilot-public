@@ -238,6 +238,9 @@ public:
     // Returns true if the set was successful
     bool setLatLng(const Location &loc, float posAccuracy, uint32_t timestamp_ms);
 
+    // start the wind states again from a true airspeed, see NavEKF3::resetWindFromAirspeed()
+    void resetWindFromAirspeed(ftype tas, ftype accuracy, ftype max_diff);
+
     // Popoluates the WMM data structure with the field at the given location
     void setEarthFieldFromLocation(const Location &loc);
 

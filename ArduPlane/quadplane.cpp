@@ -1630,11 +1630,20 @@ void SLT_Transition::update()
         // whose airspeed reads high but whose wing is not yet flying
         uint8_t blocked = 0;
         const bool completion_ok = completion_allowed(now, blocked);
-        if (have_airspeed && aspeed > plane.aparm.airspeed_min && !quadplane.assisted_flight) {
+        bool fast_enough = have_airspeed && aspeed > plane.aparm.airspeed_min;
+#if AP_PLANE_PITOT_CHECK_ENABLED
+        // a bad airspeed sensor may have started this transition
+        fast_enough |= !have_airspeed && plane.g2.pitot_check.wing_can_fly();
+#endif
+        if (fast_enough && !quadplane.assisted_flight) {
             if (completion_ok) {
                 transition_state = State::TIMER;
                 airspeed_reached_tilt = quadplane.tiltrotor.current_tilt;
-                gcs().send_text(MAV_SEVERITY_INFO, "Transition airspeed reached %.1f", (double)aspeed);
+                if (have_airspeed) {
+                    gcs().send_text(MAV_SEVERITY_INFO, "Transition airspeed reached %.1f", (double)aspeed);
+                } else {
+                    gcs().send_text(MAV_SEVERITY_INFO, "Transition ended by the wing, no airspeed");
+                }
             } else if (!completion_held_msg) {
                 completion_held_msg = true;
                 if (blocked & 2) {
