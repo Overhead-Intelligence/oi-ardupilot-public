@@ -893,10 +893,17 @@ void Plane::apply_load_factor_pitch_limit(void)
       the wing could carry PITCH_CAP_MAX_LF, about 1.7 times the stall
       speed: there is no new cap above it, and one still on comes back
       without the rate limit. Without this, a light aircraft in strong
-      turbulence flew from 157 m into the ground in SITL
+      turbulence flew from 157 m into the ground in SITL.
+
+      The same holds at AIRSPEED_MAX, which can be the lower of the two
+      speeds (AIRSPEED_STALL 19.5, AIRSPEED_MAX 30: 2.5 g is at 32.3 m/s):
+      there TECS needs the nose up to slow down, and the cap held the
+      aircraft above AIRSPEED_MAX for a third of a flight in strong
+      turbulence
      */
     const float demand_deg = nav_pitch_cd * 0.01f;
-    const bool fast = stall_prot.allowed_lf > PITCH_CAP_MAX_LF;
+    const bool fast = stall_prot.allowed_lf > PITCH_CAP_MAX_LF ||
+                      stall_prot.airspeed >= aparm.airspeed_max;
     const float excess = stall_prot.predicted_lf - stall_prot.allowed_lf;
     const bool overloaded = excess > 0 && !fast;
     float target_deg = 90;
