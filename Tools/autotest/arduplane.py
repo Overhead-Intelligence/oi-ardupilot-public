@@ -1277,6 +1277,9 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         shown_wrong = {0: 0, 15: 0}
         used = 0
         not_used = 0
+        # the same from the throttle itself, not from the error that is logged
+        asked = 0
+        too_little = 0
         # what it is for: height and speed kept in the climb after a descent
         most_low = {0: 0, 15: 0}
         slowest = {0: 99, 15: 99}
@@ -1326,13 +1329,26 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                     used += 1
                     height_part = tec3.TEE - (m.Kdem - m.K)
                     not_used += height_part < min(m.Pdem - m.P, to_top_speed) - 1
+                    # Imax is what the throttle demand before the integrator
+                    # leaves up to 10% over THR_MAX, held to half the range:
+                    # it tells how much throttle the error really gave. TECS
+                    # may take the climb rate down, which only gives more
+                    energy = tec3.TEE + tec3.TEDE * params["TECS_THR_DAMP"]
+                    if energy > 0:
+                        thr_max = params["THR_MAX"] * 0.01
+                        thr_range = thr_max - max(params["THR_MIN"], 0) * 0.01
+                        rate_range = (params["TECS_CLMB_MAX"] + params["TECS_SINK_MIN"]) * 9.80665
+                        wanted = tec3.FFT + energy * thr_range / (params["TECS_TIME_CONST"] * rate_range)
+                        asked += 1
+                        too_little += thr_max + 0.1 - tec3.Imax < min(wanted, thr_max + 0.1 + 0.5 * thr_range) - 0.02
         for options in shown:
             self.progress("STALL_OPTIONS=%u: at most %.0f m under its height, slowest climbing %.1f m/s; "
                           "wrong limit on the height error in %u of %u samples" %
                           (options, most_low[options], slowest[options], shown_wrong[options], shown[options]))
-        self.progress("height error not used in %u of %u samples" % (not_used, used))
-        if min(shown.values()) < 500 or used < 50:
-            raise NotAchievedException("test setup: too few samples (%s, %u)" % (shown, used))
+        self.progress("height error not used in %u of %u samples, too little throttle for it in %u of %u" %
+                      (not_used, used, too_little, asked))
+        if min(shown.values()) < 500 or used < 50 or asked < 50:
+            raise NotAchievedException("test setup: too few samples (%s, %u, %u)" % (shown, used, asked))
         if shown_wrong[0] > 0:
             raise NotAchievedException("the throttle saw too much height error without the protection (%u of %u samples)" %
                                        (shown_wrong[0], shown[0]))
@@ -1342,6 +1358,9 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if not_used > 0:
             raise NotAchievedException("the throttle did not use the height error it was shown (%u of %u samples)" %
                                        (not_used, used))
+        if too_little > 0:
+            raise NotAchievedException("the throttle is too low for the height error in the log (%u of %u samples)" %
+                                       (too_little, asked))
         if most_low[15] > most_low[0] + 3:
             raise NotAchievedException("the protection cost height in calm air (%.0f m under it, %.0f m without)" %
                                        (most_low[15], most_low[0]))
