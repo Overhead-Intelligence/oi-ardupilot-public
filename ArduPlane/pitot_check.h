@@ -100,6 +100,7 @@ private:
     void check_frozen(uint8_t i, uint32_t now_ms);
     void check_wing(uint8_t i, float dt);
     void check_wind();
+    bool no_sensor_left() const;
     void set_fault(uint8_t i, uint8_t fault, bool bad);
     void write_log(uint8_t i) const;
 };

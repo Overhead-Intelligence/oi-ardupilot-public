@@ -239,6 +239,23 @@ void PitotCheck::check_wind()
 }
 
 /*
+  a sensor is out because of a fault, and there is no healthy one in use. The
+  primary does not tell: with a spare sensor that is fitted but not used
+  (ARSPD2_USE 0), it moves to the spare
+ */
+bool PitotCheck::no_sensor_left() const
+{
+    bool fault = false;
+    for (uint8_t i=0; i<AIRSPEED_MAX_SENSORS; i++) {
+        if (plane.airspeed.healthy(i) && plane.airspeed.use(i)) {
+            return false;
+        }
+        fault |= state[i].faults != 0 && !option_is_set(Option::WARN_ONLY);
+    }
+    return fault;
+}
+
+/*
   a sensor that reads low starts a transition. Without GPS there is no airspeed
   once the sensor is out, so the transition would never end, and with the lift
   motors on neither EKF3 nor DCM corrects the attitude for a turn. The wing
@@ -247,7 +264,7 @@ void PitotCheck::check_wind()
  */
 bool PitotCheck::wing_can_fly() const
 {
-    if (!sensor_out || wing_state != WingState::ASSISTED || steep) {
+    if (!no_sensor_left() || wing_state != WingState::ASSISTED || steep) {
         return false;
     }
     const uint32_t now_ms = AP_HAL::millis();

@@ -2827,6 +2827,25 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
+    def PitotChecksSpareSensor(self):
+        '''PITOT_OPTIONS: without GPS a transition ends with a second sensor that is not used'''
+        self.fly_pitot_check_aircraft({'ARSPD2_TYPE': 100, 'ARSPD2_USE': 0, 'ARSPD2_PIN': 2, 'ARSPD2_RATIO': 2})
+        ratio = self.get_parameter('SIM_ARSPD_RATIO')
+        self.set_parameter('SIM_GPS1_ENABLE', 0)
+        self.delay_sim_time(20)
+        self.set_parameter('SIM_ARSPD_RATIO', ratio * 7)
+        self.wait_statustext('Airspeed 1 reads low for the wing, not used', check_context=True, timeout=20)
+        self.wait_statustext('Airspeed primary changed: 2', check_context=True, timeout=10)
+        self.delay_sim_time(20)
+        # the lift motors help again for a moment, now that the spare is the primary
+        self.set_parameter('Q_ASSIST_ALT', 1000)
+        self.delay_sim_time(8)
+        self.set_parameter('Q_ASSIST_ALT', 0)
+        self.delay_sim_time(20)
+        self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
     def assert_altitude_in_band(self, low, high):
         alt = self.get_altitude(relative=True)
         self.progress("altitude %.0f m" % alt)
@@ -4112,6 +4131,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.PitotChecksNoGPS,
             self.PitotChecksNoGPSNoDCM,
             self.PitotChecksStall,
+            self.PitotChecksSpareSensor,
             self.PitotChecksFrozenInHover,
             self.PitotChecksArmInAir,
             self.MAV_CMD_NAV_TAKEOFF,
