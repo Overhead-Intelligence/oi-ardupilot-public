@@ -449,6 +449,33 @@ void AP_Baro::set_external_temperature(float temperature)
 {
     _external_temperature = temperature;
     _last_external_temperature_ms = AP_HAL::millis();
+    _last_set_temperature_ms = _last_external_temperature_ms;
+}
+
+/*
+  external temperature from a DroneCAN barometer. It comes with every pressure
+  sample, so it would replace a slower and better outside air sensor
+ */
+void AP_Baro::set_dronecan_temperature(float temperature)
+{
+    const uint32_t now_ms = AP_HAL::millis();
+    if (_last_set_temperature_ms != 0 && now_ms - _last_set_temperature_ms < 10000) {
+        return;
+    }
+    _external_temperature = temperature;
+    _last_external_temperature_ms = now_ms;
+}
+
+/*
+  get the outside air temperature, false when there is no recent measurement
+ */
+bool AP_Baro::get_measured_air_temperature(float &temperature) const
+{
+    if (_last_external_temperature_ms == 0 || AP_HAL::millis() - _last_external_temperature_ms >= 10000) {
+        return false;
+    }
+    temperature = _external_temperature;
+    return true;
 }
 
 /*

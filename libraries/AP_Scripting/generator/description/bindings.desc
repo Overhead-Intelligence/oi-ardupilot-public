@@ -464,6 +464,7 @@ singleton AP_Baro rename baro
 singleton AP_Baro method get_pressure float
 singleton AP_Baro method get_temperature float
 singleton AP_Baro method get_external_temperature float
+singleton AP_Baro method set_external_temperature void float -90 90
 singleton AP_Baro method get_altitude float
 singleton AP_Baro method healthy boolean uint8_t'skip_check
 singleton AP_Baro method get_altitude_difference float float'skip_check float'skip_check

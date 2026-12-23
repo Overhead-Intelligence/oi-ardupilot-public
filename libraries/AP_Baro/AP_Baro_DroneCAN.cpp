@@ -150,7 +150,7 @@ void AP_Baro_DroneCAN::update(void)
         _copy_to_frontend(_instance, pressure, _temperature);
 
 
-        _frontend.set_external_temperature(_temperature);
+        _frontend.set_dronecan_temperature(_temperature);
         new_pressure = false;
     }
 }

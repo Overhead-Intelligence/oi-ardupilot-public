@@ -2445,6 +2445,134 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         if max_pitch_err > 8:
             raise NotAchievedException("pitch strayed %.1f deg from its target during the hold" % max_pitch_err)
 
+    def LiftWeight(self):
+        '''WGT_OPTIONS: weight from the lift motors, and faster flight when heavy'''
+        # the script gives the air temperature in SCR_USER1, 0 for no sensor
+        self.install_script_content_context("air_temperature.lua", """
+function update()
+   local temperature = param:get('SCR_USER1')
+   if temperature and temperature > 0 then
+      baro:set_external_temperature(temperature)
+   end
+   return update, 1000
+end
+return update()
+""")
+        self.set_parameters({
+            'SCR_ENABLE': 1,
+            'WGT_OPTIONS': 3,
+        })
+        self.reboot_sitl()
+        self.set_parameters({
+            'SCR_USER1': 0,
+            'WP_LOITER_RAD': 300,
+            'AIRSPEED_STALL': 15,
+            'AIRSPEED_MIN': 18,
+            'AIRSPEED_CRUISE': 19,
+            'Q_ASSIST_SPEED': 12,
+            # gives the simulated ESCs an RPM, 6000 at full throttle, with no vibration
+            'SIM_VIB_MOT_MAX': 100,
+            'SIM_VIB_MOT_MULT': 0,
+        })
+        self.context_collect('STATUSTEXT')
+
+        self.start_subtest("Options without their settings stop arming")
+        self.assert_prearm_failure('WGT_K not set', other_prearm_failures_fatal=False)
+        self.set_parameter('WGT_K', 1)
+        self.assert_prearm_failure('WGT_REF or AIRSPEED_STALL not set', other_prearm_failures_fatal=False)
+        self.set_parameter('WGT_REF', 14)
+        # the simulated propellers lose thrust in a climb: without this the same
+        # aircraft weighs 15% more at 2.5 m/s than at 1.5 m/s
+        self.set_parameter('WGT_CLIMB', 500)
+
+        wps = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF, 0, 0, 50),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 300, 0, 100),
+        ])
+        self.check_mission_upload_download(wps)
+
+        def measured_weight(pattern):
+            msg = self.wait_statustext(pattern, check_context=True, regex=True, timeout=60)
+            text = msg if isinstance(msg, str) else msg.text
+            return float(re.match(pattern, text).group(1))
+
+        def cruise_airspeed():
+            self.wait_statustext('Transition done', check_context=True, timeout=120)
+            self.delay_sim_time(60)
+            speeds = [self.assert_receive_message('VFR_HUD', timeout=10).airspeed for _ in range(20)]
+            self.progress("airspeed %.1f m/s" % (sum(speeds) / len(speeds)))
+            return sum(speeds) / len(speeds)
+
+        self.start_subtest("No air temperature, no weight, speeds as set")
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_statustext('Weight not measured, no air temperature', check_context=True, timeout=60)
+        speed_as_set = cruise_airspeed()
+        if abs(speed_as_set - 19) > 1.5:
+            raise NotAchievedException("airspeed %.1f, expected 19" % speed_as_set)
+        self.fly_home_land_and_disarm(timeout=300)
+
+        self.start_subtest("Calibrate in a hover")
+        self.set_parameter('SCR_USER1', 15)
+        self.context_clear_collection('STATUSTEXT')
+        self.takeoff(20, 'QLOITER', timeout=60)
+        index = measured_weight(r'Weight measures ([0-9.]+) kg')
+        self.progress("index %.1f" % index)
+        self.change_mode('QLAND')
+        self.wait_disarmed(timeout=120)
+        self.zero_throttle()
+
+        self.start_subtest("20 kg declared as 16 kg: a warning, and faster flight")
+        self.set_parameters({
+            'WGT_K': 20.0 / index,
+            'WGT_DECLARED': 16,
+            # the lift motors of a real aircraft shake the accelerometers by
+            # up to 0.3 g (1 sigma)
+            'SIM_VIB_FREQ_X': 23,
+            'SIM_VIB_FREQ_Y': 23,
+            'SIM_VIB_FREQ_Z': 23,
+            'SIM_ACC1_RND': 7,
+            'SIM_ACC2_RND': 7,
+            'SIM_ACC3_RND': 7,
+        })
+        self.context_clear_collection('STATUSTEXT')
+        # flying home cleared it
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        weight = measured_weight(r'Weight measures ([0-9.]+) kg, declared 16.0')
+        if abs(weight - 20) > 1.5:
+            raise NotAchievedException("climb weight %.1f, hover weight 20" % weight)
+        # AIRSPEED_MIN goes up from 18 to 18 * sqrt(20/14) = 21.5
+        speed_heavy = cruise_airspeed()
+        if abs(speed_heavy - 18 * math.sqrt(weight / 14)) > 1.5:
+            raise NotAchievedException("airspeed %.1f, expected %.1f" % (speed_heavy, 18 * math.sqrt(weight / 14)))
+
+        self.start_subtest("Armed again in the air it still flies faster")
+        self.disarm_vehicle(force=True)
+        self.delay_sim_time(1)
+        self.arm_vehicle(force=True)
+        speed_rearmed = cruise_airspeed()
+        if abs(speed_rearmed - speed_heavy) > 1:
+            raise NotAchievedException("airspeed %.1f, before arming again %.1f" % (speed_rearmed, speed_heavy))
+        self.fly_home_land_and_disarm(timeout=300)
+        self.set_parameters({
+            'SIM_VIB_FREQ_X': 0,
+            'SIM_VIB_FREQ_Y': 0,
+            'SIM_VIB_FREQ_Z': 0,
+        })
+
+        self.start_subtest("The right declared weight gives no warning")
+        self.set_parameter('WGT_DECLARED', 20)
+        self.context_clear_collection('STATUSTEXT')
+        self.takeoff(20, 'QLOITER', timeout=60)
+        measured_weight(r'Weight measures ([0-9.]+) kg$')
+        self.change_mode('QLAND')
+        self.wait_disarmed(timeout=120)
+        self.zero_throttle()
+
     def TransitionLiftCheck(self):
         '''Q_TRANS_MIN_T and Q_TRANS_LIFT hold a forward transition whose pitot reads high'''
         wps = self.create_simple_relhome_mission([
@@ -3789,6 +3917,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.MAV_CMD_NAV_TAKEOFF,
             self.Q_GUIDED_MODE,
             self.DCMClimbRate,
+            self.LiftWeight,
             self.RTL_AUTOLAND_1,  # as in fly-home then go to landing sequence
             self.RTL_AUTOLAND_1_FROM_GUIDED,  # as in fly-home then go to landing sequence
             self.AHRSFlyForwardFlag,

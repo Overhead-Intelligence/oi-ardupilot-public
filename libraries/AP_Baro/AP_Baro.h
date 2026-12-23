@@ -165,6 +165,14 @@ public:
     // airspeed sensor) to be used as the temperature source
     void set_external_temperature(float temperature);
 
+    // the same from a DroneCAN barometer, which may sit somewhere warm.
+    // Ignored while set_external_temperature() is in use
+    void set_dronecan_temperature(float temperature);
+
+    // the outside air temperature in degrees C, only when it was measured in
+    // the last 10 seconds (set_external_temperature)
+    bool get_measured_air_temperature(float &temperature) const;
+
     // get last time sample was taken (in ms)
     uint32_t get_last_update(void) const { return get_last_update(_primary); }
     uint32_t get_last_update(uint8_t instance) const { return sensors[instance].last_update_ms; }
@@ -319,6 +327,7 @@ private:
     AP_Int8                             _ext_bus; // bus number for external barometer
     float                               _external_temperature;
     uint32_t                            _last_external_temperature_ms;
+    uint32_t                            _last_set_temperature_ms; // last set_external_temperature()
     DerivativeFilterFloat_Size7         _climb_rate_filter;
     AP_Float                            _specific_gravity; // the specific gravity of fluid for an ROV 1.00 for freshwater, 1.024 for salt water
     AP_Float                            _user_ground_temperature; // user override of the ground temperature used for EAS2TAS

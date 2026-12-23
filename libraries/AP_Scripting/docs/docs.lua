@@ -2456,6 +2456,12 @@ function optical_flow:enabled() end
 -- desc
 baro = {}
 
+-- give the outside air temperature from a sensor the script reads. It is used for 10 seconds, also when a
+-- DroneCAN barometer sends its own. Before arming it sets the ground temperature too, which scales the altitude
+-- and the true airspeed on autopilots without the 1976 standard atmosphere (those without a double precision FPU)
+---@param temperature number -- temperature in degrees C, -90 to 90
+function baro:set_external_temperature(temperature) end
+
 -- get external temperature in degrees C
 ---@return number -- temperature in degrees C
 function baro:get_external_temperature() end

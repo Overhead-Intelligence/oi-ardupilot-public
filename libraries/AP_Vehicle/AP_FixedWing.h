@@ -29,6 +29,14 @@ struct AP_FixedWing {
     AP_Int16 loiter_radius;
     AP_Float takeoff_throttle_max_t;
 
+    // square root of the weight over the weight the speeds are set for, never
+    // below 1. Not a parameter, set by the vehicle when it knows the weight
+    float weight_speed_ratio = 1;
+
+    // stall and minimum speeds at the present weight, m/s EAS
+    float get_airspeed_stall() const { return airspeed_stall * weight_speed_ratio; }
+    float get_airspeed_min() const { return airspeed_min * weight_speed_ratio; }
+
     struct Rangefinder_State {
         bool in_range:1;
         bool have_initial_reading:1;

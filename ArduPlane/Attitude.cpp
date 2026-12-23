@@ -717,7 +717,7 @@ void Plane::update_load_factor(void)
     stall_prot.last_tecs_ms = now_ms;
     stall_prot.tecs_lf = aerodynamic_load_factor;
     if (stall_prot.measured_valid && stall_option_enabled(0) && is_positive(aparm.airspeed_stall)) {
-        const float vs = aparm.airspeed_stall;
+        const float vs = aparm.get_airspeed_stall();
         float lf = aerodynamic_load_factor;
         if (is_positive(g2.stall_gust_k)) {
             lf += g2.stall_gust_k * stall_prot.gust_size;
@@ -743,7 +743,7 @@ void Plane::update_load_factor(void)
         stall_prot.tecs_lf = sq(stall_prot.tecs_vmin / vs);
     } else if (is_positive(aparm.airspeed_stall)) {
         // follow along, so taking over later is smooth
-        stall_prot.tecs_vmin = aparm.airspeed_stall * sqrtf(MAX(aerodynamic_load_factor, 0.01f));
+        stall_prot.tecs_vmin = aparm.get_airspeed_stall() * sqrtf(MAX(aerodynamic_load_factor, 0.01f));
     }
 
     apply_load_factor_roll_limits();
@@ -942,8 +942,8 @@ void Plane::apply_load_factor_roll_limits(void)
 #endif
 
     float stall_airspeed_1g = is_positive(aparm.airspeed_stall)
-                                  ? aparm.airspeed_stall
-                                  : aparm.airspeed_min;
+                                  ? aparm.get_airspeed_stall()
+                                  : aparm.get_airspeed_min();
 
     float max_load_factor =
         sq(smoothed_airspeed / MAX(stall_airspeed_1g, 1));
