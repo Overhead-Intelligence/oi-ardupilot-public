@@ -703,7 +703,11 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
     const float takes = wing_lift_angle * _load * sq(cruise / speed);
     const float angle = (pitch - asinf(constrain_float((_climb + _sinking) / speed, -0.95f, 0.95f))) / cos_roll - zero;
     float shown = constrain_float(speed * sinf(pitch - (zero + takes) * cos_roll) - _climb, 0.0f, 12.0f);
-    const float above = fall_known ? MIN(angle, (pitch - atan2f(_climb, along)) / cos_roll - zero) : angle;
+    // The alarm takes no more than 4 m/s of that angle for sinking air. What is
+    // left after a stall counts as that, so if the wing let go again at once,
+    // the angle of that stall would pass for sinking air, and nothing end it
+    const float unexplained = (pitch - asinf(constrain_float((_climb + MIN(_sinking, 4.0f)) / speed, -0.95f, 0.95f))) / cos_roll - zero;
+    const float above = fall_known ? MIN(unexplained, (pitch - atan2f(_climb, along)) / cos_roll - zero) : unexplained;
     const float over = above - MAX(most, takes + radians(15));
     if (_stall.now) {
         if (above < 1.1f * safe || takes < 0.08f * most) {
