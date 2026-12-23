@@ -18,6 +18,10 @@ void AP_Periph_FW::handle_hardpoint_command(CanardInstance* canard_instance, Can
         return;
     }
 
+#ifdef AP_PERIPH_NAVLIGHT_GPIO
+    navlight_hardpoint(cmd.hardpoint_id, cmd.command);
+#endif
+
     // Translate hardpoint ID to relay function
     AP_Relay_Params::FUNCTION fun;
     switch (cmd.hardpoint_id) {

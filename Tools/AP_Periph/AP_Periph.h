@@ -476,6 +476,89 @@ public:
     AP_Relay relay;
 #endif
 
+#ifdef AP_PERIPH_NAVLIGHT_GPIO
+    // OI nav lights (navlight.cpp): strobe, colour light, flight controller control, sync, heat
+    void navlight_update();
+    void navlight_hardpoint(uint8_t hardpoint_id, uint16_t command);
+    void navlight_flexdebug(CanardInstance* canard_instance, CanardRxTransfer* transfer);
+#if !AP_PERIPH_NOTIFY_ENABLED
+    void navlight_notify_state(CanardInstance* canard_instance, CanardRxTransfer* transfer);
+#endif
+    void navlight_sync(uint8_t ref, uint8_t ref_node, uint16_t ref_period_ms, uint16_t ref_phase_ms,
+                       uint8_t ref_beat, uint32_t rx_ms);
+    void navlight_report();
+#ifdef AP_PERIPH_NAVLIGHT_FOLLOW_HARDPOINT
+    void navlight_lightscommand(CanardInstance* canard_instance, CanardRxTransfer* transfer);
+#endif
+#if defined(AP_PERIPH_NAVLIGHT_MCU_TEMP) || defined(AP_PERIPH_NAVLIGHT_NTC_ADC_CHANNEL)
+    void navlight_thermal_update();
+#endif
+#ifdef AP_PERIPH_NAVLIGHT_NAV_GPIO
+    void navlight_nav_timer();
+#endif
+    struct {
+        bool enabled = true;          // strobe hardpoint: command 0 turns the strobe off
+        bool pwm_started;             // strobe PWM output set up (AP_PERIPH_NAVLIGHT_PWM_CHAN)
+        bool armed;                   // NotifyState from the flight controller
+        bool flying;
+        uint8_t out;                  // strobe LED output now, % of full
+        uint8_t strobe_pct;           // strobe flash brightness asked for now, %
+        uint8_t source;               // what sets the levels: 0 none, 1 light command, 2 vehicle state
+        uint8_t sync;                 // strobe phase reference: 0 free, 1 light command, 2 another light
+        uint8_t sync_node;
+        uint8_t leader_node;          // lowest node ID of another light heard lately
+        uint8_t beat;                 // strobe periods counted, mod 256
+        uint8_t cmd_strobe_pct;       // last light command
+        uint8_t cmd_colour_pct;
+        uint16_t cmd_period_ms;
+        uint16_t cmd_flash_ms;
+        uint16_t period_ms;           // strobe period now
+        uint16_t flash_ms;            // strobe flash length now, after heat steps
+        uint32_t flash_start_ms;      // start of the current strobe period
+        uint32_t sync_ms;             // last sync reference used
+        uint32_t leader_ms;
+        uint32_t cmd_ms;              // last light command
+        uint32_t notify_ms;           // last NotifyState
+        uint32_t last_report_ms;
+#ifdef AP_PERIPH_NAVLIGHT_FOLLOW_HARDPOINT
+        bool follow;                  // follow mode: LEDs switched by LightsCommand
+        bool capped;                  // follow-mode duty cap holding the LEDs off
+        bool follow_held;             // follow mode held off (duty cap or heat)
+        uint8_t level;                // last LightsCommand for our light, % of full
+        uint32_t follow_ms;           // last command on the follow hardpoint
+        uint32_t last_ms;             // last navlight_update()
+        uint32_t cap_msg_ms;          // last duty-cap message
+        int32_t credit;               // follow-mode energy credit, % x ms
+#endif
+#if defined(AP_PERIPH_NAVLIGHT_MCU_TEMP) || defined(AP_PERIPH_NAVLIGHT_NTC_ADC_CHANNEL)
+        uint32_t last_thermal_ms;
+#endif
+#ifdef AP_PERIPH_NAVLIGHT_MCU_TEMP
+        bool mcu_valid;               // mcu_c holds a plausible filtered reading
+        bool mcu_hot;                 // follow mode held off for MCU temperature
+        bool strobe_short;            // strobe flash halved for heat
+        bool strobe_slow;             // strobe skipping every other beat for heat
+        AP_HAL::AnalogSource *mcu_ts;
+        AP_HAL::AnalogSource *mcu_vref;
+        float mcu_c;                  // MCU die temperature, C, low-pass filtered
+#endif
+#ifdef AP_PERIPH_NAVLIGHT_NAV_GPIO
+        int8_t nav_hp = -1;           // colour hardpoint: -1 none yet, 0 off, 1 on
+        bool nav_enabled;
+        bool nav_on;
+        bool timer_registered;
+        uint8_t pwm_phase;
+        uint8_t nav_duty_tenths = 10;
+        float colour_limit = 100.0f;  // heat limit on the colour light, %
+#endif
+#ifdef AP_PERIPH_NAVLIGHT_NTC_ADC_CHANNEL
+        bool rt1_valid;
+        AP_HAL::AnalogSource *ntc;
+        float rt1_c;                  // RT1 temperature, C, low-pass filtered
+#endif
+    } navlight;
+#endif
+
     // setup the var_info table
     AP_Param param_loader{var_info};
 

@@ -1,0 +1,1 @@
+# The strobe drives GPIO 50 itself (navlight.cpp); no relay is mapped to it on W.

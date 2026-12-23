@@ -880,6 +880,11 @@ void AP_Periph_FW::onTransferReceived(CanardInstance* canard_instance,
         break;
 #endif
 
+#if defined(AP_PERIPH_NAVLIGHT_FOLLOW_HARDPOINT) && !(AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY || AP_PERIPH_NOTIFY_ENABLED)
+    case UAVCAN_EQUIPMENT_INDICATION_LIGHTSCOMMAND_ID:
+        navlight_lightscommand(canard_instance, transfer);
+        break;
+#endif
 #if AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY || AP_PERIPH_NOTIFY_ENABLED
     case UAVCAN_EQUIPMENT_INDICATION_LIGHTSCOMMAND_ID:
         handle_lightscommand(canard_instance, transfer);
@@ -896,6 +901,17 @@ void AP_Periph_FW::onTransferReceived(CanardInstance* canard_instance,
         break;
 #endif
 
+#ifdef AP_PERIPH_NAVLIGHT_GPIO
+    // OI nav lights: the light command, the other lights' status and the vehicle state
+    case DRONECAN_PROTOCOL_FLEXDEBUG_ID:
+        navlight_flexdebug(canard_instance, transfer);
+        break;
+#if !AP_PERIPH_NOTIFY_ENABLED
+    case ARDUPILOT_INDICATION_NOTIFYSTATE_ID:
+        navlight_notify_state(canard_instance, transfer);
+        break;
+#endif
+#endif
 #if AP_PERIPH_NOTIFY_ENABLED
     case ARDUPILOT_INDICATION_NOTIFYSTATE_ID:
         handle_notify_state(canard_instance, transfer);
@@ -985,6 +1001,11 @@ bool AP_Periph_FW::shouldAcceptTransfer(const CanardInstance* canard_instance,
     case UAVCAN_EQUIPMENT_SAFETY_ARMINGSTATUS_ID:
         *out_data_type_signature = UAVCAN_EQUIPMENT_SAFETY_ARMINGSTATUS_SIGNATURE;
         return true;
+#if defined(AP_PERIPH_NAVLIGHT_FOLLOW_HARDPOINT) && !(AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY || AP_PERIPH_NOTIFY_ENABLED)
+    case UAVCAN_EQUIPMENT_INDICATION_LIGHTSCOMMAND_ID:
+        *out_data_type_signature = UAVCAN_EQUIPMENT_INDICATION_LIGHTSCOMMAND_SIGNATURE;
+        return true;
+#endif
 #if AP_PERIPH_HAVE_LED_WITHOUT_NOTIFY || AP_PERIPH_NOTIFY_ENABLED
     case UAVCAN_EQUIPMENT_INDICATION_LIGHTSCOMMAND_ID:
         *out_data_type_signature = UAVCAN_EQUIPMENT_INDICATION_LIGHTSCOMMAND_SIGNATURE;
@@ -1016,6 +1037,16 @@ bool AP_Periph_FW::shouldAcceptTransfer(const CanardInstance* canard_instance,
     case UAVCAN_EQUIPMENT_ACTUATOR_ARRAYCOMMAND_ID:
         *out_data_type_signature = UAVCAN_EQUIPMENT_ACTUATOR_ARRAYCOMMAND_SIGNATURE;
         return true;
+#endif
+#ifdef AP_PERIPH_NAVLIGHT_GPIO
+    case DRONECAN_PROTOCOL_FLEXDEBUG_ID:
+        *out_data_type_signature = DRONECAN_PROTOCOL_FLEXDEBUG_SIGNATURE;
+        return true;
+#if !AP_PERIPH_NOTIFY_ENABLED
+    case ARDUPILOT_INDICATION_NOTIFYSTATE_ID:
+        *out_data_type_signature = ARDUPILOT_INDICATION_NOTIFYSTATE_SIGNATURE;
+        return true;
+#endif
 #endif
 #if AP_PERIPH_NOTIFY_ENABLED
     case ARDUPILOT_INDICATION_NOTIFYSTATE_ID:

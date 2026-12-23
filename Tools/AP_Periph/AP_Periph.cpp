@@ -420,6 +420,9 @@ void AP_Periph_FW::show_stack_free()
 
 void AP_Periph_FW::update()
 {
+#ifdef AP_PERIPH_NAVLIGHT_GPIO
+    navlight_update();
+#endif
 #if AP_STATS_ENABLED
     node_stats.update();
 #endif
