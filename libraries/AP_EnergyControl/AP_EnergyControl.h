@@ -215,6 +215,7 @@ private:
     float _pitch_below_limit;       // _pitch_dem while that's below the lower limit, rad
     float _swing_above, _swing_below; // how far the pitch lately went above and below _pitch_dem, rad
     float _swing_s;                 // for how long that has been much, s
+    static constexpr float swing_lasts_s = 60; // after that it isn't an upset but the pitch loop
     bool _wing_limit;               // no higher nose, as the wing would stall
     float _sinking;                 // how fast the air sinks, by the angle that the lift doesn't explain, m/s
     float _most_lift_s;             // time until that is believed again, as the wing had nearly its most lift, s

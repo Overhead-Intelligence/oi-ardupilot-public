@@ -637,7 +637,7 @@ float AP_EnergyControl::gain_in_swing(float dt, bool restart)
     // once is an upset, but when it goes on for a minute it's the pitch loop
     const float before = _swing_s;
     _swing_s = swing > 3.0f && !restart ? _swing_s + dt : 0.0f;
-    if (before < 60.0f && _swing_s >= 60.0f) {
+    if (before < swing_lasts_s && _swing_s >= swing_lasts_s) {
         GCS_SEND_TEXT(MAV_SEVERITY_WARNING, "Energy: pitch swings, check its gains and the CG");
     }
     return linear_interpolate(1.0f, 0.2f, swing, 3.0f, 6.0f);
@@ -669,6 +669,9 @@ float AP_EnergyControl::gain_in_swing(float dt, bool restart)
   the nose goes no further above the path than in level cruise, where any wing
   flies. That ends when it's down there, or when the wing lifts less than a
   stalled one does: it flies, and what is left of the angle is sinking air.
+
+  A pitch loop that swings by itself can stall the wing at every peak. That isn't
+  the limit's doing, and pulling the nose down would only drive the swing.
 
   In a steep fall the limit is below the lower pitch limit. Held up there the
   wing would stay stalled, so then the nose goes below it, and further for as
@@ -708,7 +711,7 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
             _most_lift_s = 0.0f;
             _sinking = _have_speed && wing_known ? shown : 0.0f;
         }
-    } else if (_have_speed && (wing_known || is_positive(_most_lift_s)) && is_positive(over)) {
+    } else if (_have_speed && (wing_known || is_positive(_most_lift_s)) && _swing_s < swing_lasts_s && is_positive(over)) {
         _stall.sign_s += dt;
         _stall.sign_sum += over * dt;
         if (_stall.sign_s > 1.5f || _stall.sign_sum > radians(5)) {
