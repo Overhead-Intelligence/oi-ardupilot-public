@@ -25,6 +25,60 @@ bool ModeQLoiter::_enter()
     return true;
 }
 
+void ModeQLoiter::_exit()
+{
+    // the next mode's targets are absolute: leave no moving frame behind
+    if (velocity_match_active) {
+        stop_velocity_match();
+    }
+}
+
+/*
+  carry the loiter along with a matched velocity (vehicle:set_velocity_match(),
+  such as a ship's), as an AUTO VTOL takeoff does. The velocity goes into the
+  position controller's NE offset, so the loiter target moves with it, and
+  the sticks and the loiter's braking act relative to that moving frame. The
+  frame stops when the velocity is not renewed within
+  QLOITER_VEL_MATCH_TIMEOUT_MS, or the mode is left.
+ */
+void ModeQLoiter::update_velocity_match(uint32_t now_ms)
+{
+    const uint32_t last_ms = quadplane.poscontrol.last_velocity_match_ms;
+    const bool fresh = plane.control_mode == this && last_ms != 0 &&
+                       now_ms - last_ms < QLOITER_VEL_MATCH_TIMEOUT_MS;
+    if (!fresh) {
+        if (velocity_match_active) {
+            stop_velocity_match();
+        }
+        return;
+    }
+
+    // a velocity frame: the target position is wherever the offset is now, so
+    // only the velocity is shaped, never a position to catch up with
+    pos_control->set_posvelaccel_offset_target_NE_m(pos_control->get_pos_offset_NED_m().xy(),
+                                                    quadplane.poscontrol.velocity_match_ms,
+                                                    Vector2f());
+    if (!velocity_match_active) {
+        // start the frame where the vehicle is: the loiter brakes the vehicle's
+        // velocity relative to the frame, as it does on entering the mode
+        loiter_nav->init_target();
+        velocity_match_active = true;
+    }
+}
+
+/*
+  stop the moving frame without moving the target: the offset goes back to
+  zero and the loiter restarts at the vehicle's position and velocity, which
+  it brakes as on entering the mode. It never flies back to where the frame
+  started.
+ */
+void ModeQLoiter::stop_velocity_match()
+{
+    pos_control->set_posvelaccel_offset_target_NE_m(Vector2p(), Vector2f(), Vector2f());
+    loiter_nav->init_target();
+    velocity_match_active = false;
+}
+
 void ModeQLoiter::update()
 {
     plane.mode_qstabilize.update();
@@ -50,26 +104,22 @@ void ModeQLoiter::run()
 
     */
     const uint32_t last_pos_set_ms = last_target_loc_set_ms;
-    const uint32_t last_vel_set_ms = quadplane.poscontrol.last_velocity_match_ms;
 
     if (last_pos_set_ms != 0 && now - last_pos_set_ms < precland_timeout_ms) {
         // we have an active landing target override
         Vector2f rel_origin;
         if (plane.next_WP_loc.get_vector_xy_from_origin_NE_cm(rel_origin)) {
-            quadplane.pos_control->set_pos_desired_NE_m(rel_origin.topostype() * 0.01);
+            // the override is absolute; the loiter's own target is relative to
+            // the moving frame's offset, if a velocity is being matched
+            quadplane.pos_control->set_pos_desired_NE_m(rel_origin.topostype() * 0.01 -
+                                                        quadplane.pos_control->get_pos_offset_NED_m().xy());
             last_target_loc_set_ms = 0;
         }
     }
-
-    // allow for velocity override as well
-    if (last_vel_set_ms != 0 && now - last_vel_set_ms < precland_timeout_ms) {
-        // we have an active landing velocity override
-        Vector2f target_accel;
-        Vector2f target_speed_xy_ms{quadplane.poscontrol.velocity_match_ms.x, quadplane.poscontrol.velocity_match_ms.y};
-        quadplane.pos_control->input_vel_accel_NE_m(target_speed_xy_ms, target_accel);
-        quadplane.poscontrol.last_velocity_match_ms = 0;
-    }
 #endif // AC_PRECLAND_ENABLED
+
+    // a velocity override (a moving landing target, or a ship) carries the loiter with it
+    update_velocity_match(now);
 
     if (quadplane.tailsitter.in_vtol_transition(now)) {
         // Tailsitters in FW pull up phase of VTOL transition run FW controllers

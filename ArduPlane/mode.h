@@ -815,7 +815,14 @@ public:
 protected:
 
     bool _enter() override;
+    void _exit() override;
     uint32_t last_target_loc_set_ms;
+
+    // the loiter moves with a matched velocity (vehicle:set_velocity_match())
+    static constexpr uint32_t QLOITER_VEL_MATCH_TIMEOUT_MS = 1000;
+    bool velocity_match_active = false;
+    void update_velocity_match(uint32_t now_ms);
+    void stop_velocity_match();
 
 #if AP_QUICKTUNE_ENABLED
     bool supports_quicktune() const override { return true; }
