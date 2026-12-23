@@ -798,7 +798,9 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         })
         for msg in 'SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD':
             self.set_message_rate_hz(msg, 25)
-        self.takeoff(alt=200)
+        # any height from 200 m will do. A busy machine can miss seconds of
+        # messages, and with them the 30 m takeoff() waits for by default
+        self.takeoff(alt=200, alt_max=400)
         self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
 
         def settle():
@@ -1118,9 +1120,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             "AIRSPEED_STALL": 13,
             # the climb-out pulls count as bumpiness: start each segment clean
             "STALL_GUST_K": 0,
+            # trimmed for cruise: the pitch limit is relative to this trim
+            "PTCH_TRIM_DEG": 5,
         })
         self.set_message_rate_hz('VFR_HUD', 10)
-        self.takeoff(alt=150)
+        # see AcceleratedStallProtection
+        self.takeoff(alt=150, alt_max=350)
         self.change_mode('LOITER')
         self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
         self.delay_sim_time(20)
@@ -1165,17 +1170,27 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # aircraft passes that speed must come back at 15 deg/s and no faster:
         # let go at once, the nose comes up into a stall
         release_rates = []
+        # a limit that tightens goes to 20 degrees per g of excess load, at
+        # most 10, under the pitch, and the pitch demand it limits does not
+        # have the trim in it
+        trim_errors = []
+        pitch = None
         last = None
         params = {}
         dfreader = self.dfreader_for_current_onboard_log()
         while True:
-            m = dfreader.recv_match(type=["STLP", "PARM"])
+            m = dfreader.recv_match(type=["STLP", "PARM", "ATT"])
             if m is None:
                 break
             if m.get_type() == "PARM":
                 params[m.Name] = m.Value
                 continue
+            if m.get_type() == "ATT":
+                pitch = m.Pitch
+                continue
             if last is not None and m.TimeUS - last.TimeUS < 300000:
+                if m.NPred > m.NAl and m.PC < last.PC and pitch is not None:
+                    trim_errors.append(m.PC + min(20 * (m.NPred - m.NAl), 10) - (pitch - params["PTCH_TRIM_DEG"]))
                 if min(m.NAl, last.NAl) > 2.6:
                     wanted += m.NPred > m.NAl
                     tightened += m.PC < last.PC - 0.01
@@ -1187,6 +1202,15 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("test setup: nothing called for the pitch limit above 2.5 g")
         if tightened > 0:
             raise NotAchievedException("the pitch limit acted above 2.5 g (%u samples)" % tightened)
+        trim_errors.sort()
+        if len(trim_errors) < 20:
+            raise NotAchievedException("test setup: the pitch limit tightened in too few samples (%u)" % len(trim_errors))
+        trim_error = trim_errors[len(trim_errors) // 2]
+        self.progress("STLP: pitch limit %.1f deg from the pitch less the trim, median of %u samples" %
+                      (trim_error, len(trim_errors)))
+        if abs(trim_error) > 2:
+            raise NotAchievedException("the pitch limit is %.1f deg off with PTCH_TRIM_DEG %.1f" %
+                                       (trim_error, params["PTCH_TRIM_DEG"]))
         too_fast = [r for r in release_rates if r > 20]
         self.progress("STLP: pitch limit above AIRSPEED_MAX coming back in %u samples, %u over 20 deg/s, fastest %.1f" %
                       (len(release_rates), len(too_fast), max(release_rates, default=0)))
