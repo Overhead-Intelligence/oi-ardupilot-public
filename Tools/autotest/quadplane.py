@@ -2389,6 +2389,198 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
 
         self.wait_disarmed(timeout=60)
 
+    def TransitionGainFade(self):
+        '''Q_TRANS_FADE turns the VTOL roll and pitch gains down while the wing flies'''
+        wps = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_VTOL_TAKEOFF, 0, 0, 30),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 800, 0, 50),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 800, 200, 50),
+        ])
+        self.set_parameters({
+            'LOG_DISARMED': 0,
+            'RC9_OPTION': 82,  # Q-assist: low disabled, middle normal, high forced
+        })
+        self.set_rc(9, 1500)
+
+        def fly(fade, stuck_pitot=False):
+            '''forward and back transition, returns the QTRN and ATT messages'''
+            self.set_parameter('Q_TRANS_FADE', fade)
+            # every flight starts at the same place and has its own log
+            self.reboot_sitl()
+            self.context_clear_collection('STATUSTEXT')
+            self.check_mission_upload_download(wps)
+            self.change_mode('AUTO')
+            self.wait_ready_to_arm()
+            self.arm_vehicle()
+            if stuck_pitot:
+                self.wait_altitude(15, 60, relative=True, timeout=120)
+                # no forward thrust for the first seconds of the transition, so
+                # that the lift motors carry the aircraft for longer than the
+                # 2 s in which the gains are full whatever the load is
+                self.set_parameters({
+                    'SIM_ARSPD_FAIL': 25,
+                    'SIM_ENGINE_MUL': 0,
+                    'SIM_ENGINE_FAIL': 1 << 2,
+                })
+                self.wait_statustext('Transition (started|airspeed wait)', regex=True, check_context=True, timeout=120)
+                self.delay_sim_time(8)
+                self.set_parameter('SIM_ENGINE_FAIL', 0)
+            self.wait_statustext('Transition done', check_context=True, timeout=120)
+            self.set_parameter('SIM_ARSPD_FAIL', 0)
+            self.delay_sim_time(20)
+            self.change_mode('QLOITER')
+            self.set_rc(3, 1500)
+            self.delay_sim_time(15)
+            self.change_mode('QLAND')
+            self.wait_disarmed(timeout=180)
+            self.zero_throttle()
+            dfreader = self.dfreader_for_current_onboard_log()
+            msgs = {'QTRN': [], 'ATT': [], 'ATSC': []}
+            while True:
+                m = dfreader.recv_match(type=['QTRN', 'ATT', 'ATSC'])
+                if m is None:
+                    break
+                msgs[m.get_type()].append(m)
+            check_applied(msgs['QTRN'], msgs['ATSC'])
+            return msgs['QTRN'], msgs['ATT']
+
+        def check_applied(qtrn, atsc):
+            '''QTRN has the scale that was asked for. ATSC has the one the rate
+            controller used, and is logged only while a scale is not 1'''
+            low = [m for m in qtrn if m.RPS < 0.9]
+            i = 0
+            for m in low:
+                while i < len(atsc) - 1 and atsc[i].TimeUS < m.TimeUS:
+                    i += 1
+                a = min(atsc[max(i-1, 0):i+1], key=lambda x: abs(x.TimeUS - m.TimeUS), default=None)
+                if a is None or abs(a.TimeUS - m.TimeUS) > 100000:
+                    raise NotAchievedException("gain scale %.2f asked for, the rate controller ran with full gains" % m.RPS)
+                # the gains can move by 0.24 in 0.1 s on their way back up
+                for scale in a.PDScX, a.PDScY, a.IScX, a.IScY:
+                    if abs(scale - m.RPS) > 0.25:
+                        raise NotAchievedException("gain scale %.2f asked for, %.2f used" % (m.RPS, scale))
+                if a.PDScZ != 1 or a.IScZ != 1:
+                    raise NotAchievedException("yaw gains scaled")
+            if len(low) == 0 and min([a.PDScY for a in atsc], default=1) < 0.99:
+                raise NotAchievedException("gains scaled with the fade off")
+            self.progress("%u samples with low gains, all used by the rate controller" % len(low))
+
+        def worst_error(att, start_us, end_us):
+            return max(max(abs(m.Roll - m.DesRoll), abs(m.Pitch - m.DesPitch))
+                       for m in att if start_us <= m.TimeUS <= end_us)
+
+        self.context_collect('STATUSTEXT')
+
+        self.start_subtest("Fade off: full gains")
+        qtrn, att = fly(1)
+        if min(m.RPS for m in qtrn) < 1:
+            raise NotAchievedException("gains scaled with the fade off")
+        forward = [m for m in qtrn if not m.VT]
+        off_error = worst_error(att, forward[0].TimeUS, forward[-1].TimeUS)
+
+        self.start_subtest("Fade on: down on the wing, full in the hover")
+        qtrn, att = fly(0.4)
+        first = next(m for m in qtrn if m.RPS < 1).TimeUS
+        forward = [m for m in qtrn if not m.VT]
+        back = [m for m in qtrn if m.VT]
+        on_error = worst_error(att, forward[0].TimeUS, forward[-1].TimeUS)
+        self.progress("forward: lowest gain %.2f, full for the first %.1f s" % (
+            min(m.RPS for m in forward), (first - forward[0].TimeUS) * 1e-6))
+        self.progress("worst attitude error %.1f deg, %.1f with full gains" % (on_error, off_error))
+        self.progress("back: gain %.2f at the start, full after %.1f s" % (
+            back[0].RPS, (next(m for m in back if m.RPS > 0.99).TimeUS - back[0].TimeUS) * 1e-6))
+        if min(m.RPS for m in forward) > 0.45:
+            raise NotAchievedException("gains did not go down in the forward transition")
+        for m in qtrn:
+            if m.RPS < 0.99 and m.Lift > 0.95:
+                raise NotAchievedException("gains at %.2f with the lift motors at %.2f of hover" % (m.RPS, m.Lift))
+        if back[0].RPS > 0.6:
+            raise NotAchievedException("gains did not start low in the back transition")
+        if back[-1].RPS < 0.95:
+            raise NotAchievedException("gains still at %.2f after Q_TRANS_FADE_T" % back[-1].RPS)
+        if on_error > off_error + 5:
+            raise NotAchievedException("attitude error %.1f deg with the fade, %.1f without" % (on_error, off_error))
+
+        self.start_subtest("A pitot stuck high keeps full gains while the lift motors carry the aircraft")
+        # hold the transition while the lift motors are loaded
+        self.set_parameter('Q_TRANS_LIFT', 0.3)
+        qtrn, att = fly(0.4, stuck_pitot=True)
+        self.set_parameter('Q_TRANS_LIFT', 0)
+        start_us = next(m for m in qtrn if not m.VT).TimeUS
+        loaded = [m for m in qtrn if not m.VT and m.Lift > 0.95 and m.TimeUS - start_us > 2500000]
+        self.progress("%u samples with the lift motors loaded after the first 2.5 s" % len(loaded))
+        if len(loaded) < 5:
+            raise NotAchievedException("the lift motors were not loaded for long enough to test this")
+        if min(m.RPS for m in loaded) < 0.99:
+            raise NotAchievedException("a stuck pitot turned the gains down in a hover")
+
+        self.start_subtest("The gains stay down until the lift motors take load in an automatic landing")
+        self.set_parameters({
+            'Q_TRANS_FADE': 0.4,
+            'Q_RTL_MODE': 1,
+        })
+        self.reboot_sitl()
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(3, timeout=200)
+        self.change_mode('RTL')
+        self.wait_disarmed(timeout=300)
+        dfreader = self.dfreader_for_current_onboard_log()
+        start_us = None
+        load_us = None
+        gain = 1
+        while load_us is None:
+            m = dfreader.recv_match(type=['MSG', 'QTUN', 'QTRN'])
+            if m is None:
+                raise NotAchievedException("no load on the lift motors after the airbrake")
+            if m.get_type() == 'MSG':
+                if m.Message.startswith('VTOL airbrake'):
+                    start_us = m.TimeUS
+            elif start_us is None or m.TimeUS - start_us < 1000000:
+                continue
+            elif m.get_type() == 'QTRN':
+                gain = m.RPS
+                gain_us = m.TimeUS
+            elif m.ThO > 0.3 * m.ThH:
+                load_us = m.TimeUS
+        if load_us - gain_us > 300000:
+            # QTRN stops when the back transition of the fade ends
+            gain = 1
+        self.progress("automatic landing: load on the lift motors after %.1f s, gain %.2f then" %
+                      ((load_us - start_us) * 1e-6, gain))
+        if gain > 0.8:
+            raise NotAchievedException("gains back at %.2f before the lift motors took load" % gain)
+        self.set_parameter('Q_RTL_MODE', 0)
+
+        self.start_subtest("Q-assist forced on through a forward transition keeps full gains")
+        self.set_parameter('Q_TRANS_FADE', 0.4)
+        self.reboot_sitl()
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.set_rc(9, 2000)
+        self.wait_airspeed(20, 40, timeout=120)
+        self.delay_sim_time(20)
+        self.set_rc(9, 1500)
+        self.change_mode('QLAND')
+        self.wait_disarmed(timeout=180)
+        dfreader = self.dfreader_for_current_onboard_log()
+        lowest = 1
+        count = 0
+        while True:
+            m = dfreader.recv_match(type='QTRN')
+            if m is None:
+                break
+            if not m.VT and m.St == 0:
+                count += 1
+                lowest = min(lowest, m.RPS)
+        self.progress("Q-assist forced: %u samples, lowest gain %.2f" % (count, lowest))
+        if count < 100 or lowest < 0.99:
+            raise NotAchievedException("gains at %.2f with Q-assist forced on (%u samples)" % (lowest, count))
+
     def TransitionAttitudeHold(self):
         '''Q_TRANS_HOLD holds attitude and a soft heading in the forward transition'''
         hdg_err_max = 15
@@ -3784,6 +3976,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.mavlink_MAV_CMD_DO_VTOL_TRANSITION,
             self.TransitionMinThrottle,
             self.BackTransitionMinThrottle,
+            self.TransitionGainFade,
             self.TransitionAttitudeHold,
             self.TransitionLiftCheck,
             self.MAV_CMD_NAV_TAKEOFF,

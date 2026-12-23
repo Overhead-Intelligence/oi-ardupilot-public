@@ -335,6 +335,12 @@ private:
         AP_Float lift_max;      // Q_TRANS_LIFT: lift throttle over hover throttle to finish (0 = off)
     } trans_hold;
 
+    // VTOL roll and pitch gains while the wing and the lift motors share the aircraft (SLT only)
+    struct {
+        AP_Float gain;          // Q_TRANS_FADE: gain fraction left on the wing (1 = off)
+        AP_Float back_time_s;   // Q_TRANS_FADE_T: full gains this long into a back transition, s
+    } trans_fade;
+
     // Quadplane trim, degrees
     AP_Float ahrs_trim_pitch;
     float _last_ahrs_trim_pitch;

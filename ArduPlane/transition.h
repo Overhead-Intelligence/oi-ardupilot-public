@@ -13,6 +13,7 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 #pragma once
+#include "transition_fade.h"
 #include <GCS_MAVLink/GCS_MAVLink.h>
 
 class QuadPlane;
@@ -62,6 +63,10 @@ public:
     virtual bool allow_stick_mixing() const { return true; }
 
     virtual bool use_multirotor_control_in_fwd_transition() const { return false; }
+
+    // turn down the VTOL rate controller gains while the wing flies the
+    // aircraft, called right before every run of the rate controller
+    virtual void fade_rate_gains() {}
 
 protected:
 
@@ -113,6 +118,8 @@ public:
 
     bool use_multirotor_control_in_fwd_transition() const override;
 
+    void fade_rate_gains() override;
+
 protected:
 
     enum class State {
@@ -143,6 +150,12 @@ protected:
     // yaw gain scale and heading error of the attitude hold, for the log
     float hold_yaw_scale = 1.0;
     float hold_yaw_err_cd;
+
+    // gain fade of Q_TRANS_FADE
+    TransitionFade fade;
+    float fade_scale = 1.0;
+    uint32_t fade_wing_ms;   // last time only the wing carried the aircraft
+    uint32_t fade_update_ms;
 
     // a message has been sent for a transition the completion checks held
     bool completion_held_msg;
