@@ -1187,6 +1187,16 @@ public:
      */
     bool sysid_is_gcs(uint8_t sysid) const;
 
+#if AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
+    /*
+      return true if an external position or wind estimate from this
+      MAVLink source may be used (MAV_EST_SYSID, MAV_EST_COMPID).  A
+      refusal is reported in a text message at most every 10 seconds;
+      id is the command or message id that carried the estimate
+     */
+    bool estimate_source_allowed(uint8_t sysid, uint8_t compid, uint32_t id);
+#endif
+
     // last time traffic was seen from my designated GCS.  traffic
     // includes heartbeats and some manual control messages.
     uint32_t sysid_mygcs_last_seen_time_ms() const {
@@ -1343,6 +1353,10 @@ protected:
     AP_Int16                 mav_gcs_sysid_high;
     AP_Enum16<Option>        mav_options;
     AP_Int8                  mav_telem_delay;
+#if AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
+    AP_Int16                 mav_est_sysid;
+    AP_Int16                 mav_est_compid;
+#endif
 
 private:
 
@@ -1365,6 +1379,11 @@ private:
     // identically named field in GCS_MAVLINK:: which is the most
     // recent time that backend saw traffic from MAV_GCS_SYSID
     uint32_t _sysid_gcs_last_seen_time_ms;
+
+#if AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
+    // time the last refused estimate was reported
+    uint32_t estimate_refused_text_ms;
+#endif
 
     void service_statustext(void);
 #if HAL_MEM_CLASS <= HAL_MEM_CLASS_192

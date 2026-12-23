@@ -74,6 +74,24 @@ const AP_Param::GroupInfo GCS::var_info[] {
     // @Increment: 1
     AP_GROUPINFO("_TELEM_DELAY",    4,      GCS, mav_telem_delay, 0),
 
+#if AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
+    // @Param: _EST_SYSID
+    // @DisplayName: External estimate source system ID
+    // @Description: MAVLink system ID allowed to send external position and wind estimates: MAV_CMD_EXTERNAL_POSITION_ESTIMATE, MAV_CMD_EXTERNAL_WIND_ESTIMATE and the GLOBAL_POSITION_SENSOR message. 0 accepts any system. Estimates from any other system are not used: the commands are answered with MAV_RESULT_DENIED, and a text message reports the refusal at most every 10 seconds. Set this and MAV_EST_COMPID to the companion computer that provides the estimates, so that no other system on the link (a ground station, another vehicle, a relay) can move the position estimate. A script's gcs:run_command_int() is seen as system 0, component 0. MAVLink signing is needed to stop a sender that copies the allowed IDs.
+    // @Range: 0 255
+    // @Increment: 1
+    // @User: Advanced
+    AP_GROUPINFO("_EST_SYSID",    6,      GCS, mav_est_sysid, 0),
+
+    // @Param: _EST_COMPID
+    // @DisplayName: External estimate source component ID
+    // @Description: MAVLink component ID allowed to send external position and wind estimates, as for MAV_EST_SYSID. 0 accepts any component.
+    // @Range: 0 255
+    // @Increment: 1
+    // @User: Advanced
+    AP_GROUPINFO("_EST_COMPID",    7,      GCS, mav_est_compid, 0),
+#endif  // AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
+
 #if MAVLINK_COMM_NUM_BUFFERS > 0
     // @Group: 1
     // @Path: GCS_MAVLink_Parameters.cpp
@@ -730,6 +748,28 @@ bool GCS::sysid_is_gcs(uint8_t _sysid) const
     }
     return _sysid >= mav_gcs_sysid && _sysid <= mav_gcs_sysid_high;
 }
+
+#if AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
+/*
+  return true if an external position or wind estimate from this
+  MAVLink source may be used.  0 in MAV_EST_SYSID or MAV_EST_COMPID
+  accepts any system or component
+*/
+bool GCS::estimate_source_allowed(uint8_t _sysid, uint8_t compid, uint32_t id)
+{
+    if ((mav_est_sysid <= 0 || mav_est_sysid == _sysid) &&
+        (mav_est_compid <= 0 || mav_est_compid == compid)) {
+        return true;
+    }
+    const uint32_t now_ms = AP_HAL::millis();
+    if (estimate_refused_text_ms == 0 || now_ms - estimate_refused_text_ms >= 10000) {
+        estimate_refused_text_ms = MAX(now_ms, 1U);
+        send_text(MAV_SEVERITY_WARNING, "Estimate %u from %u/%u refused (MAV_EST_*)",
+                  unsigned(id), unsigned(_sysid), unsigned(compid));
+    }
+    return false;
+}
+#endif  // AP_MAVLINK_ESTIMATE_SOURCE_ENABLED
 
 // Increment the available modes sequence number for each channel
 void GCS::available_modes_changed() {

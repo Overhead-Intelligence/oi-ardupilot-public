@@ -977,6 +977,111 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.reboot_sitl(force=True)
 
+    def send_external_estimates(self, source, want_result):
+        '''send a position estimate at the SITL truth position and a wind
+        estimate, as COMMAND_INT and COMMAND_LONG, from the MAVLink source
+        (system, component), and check each is answered with want_result'''
+        old_source = (self.mav.mav.srcSystem, self.mav.mav.srcComponent)
+        self.progress("Estimates from %u/%u" % source)
+        truth = self.get_location('SIMSTATE')
+        self.mav.mav.srcSystem, self.mav.mav.srcComponent = source
+        try:
+            self.run_cmd_int(
+                mavutil.mavlink.MAV_CMD_EXTERNAL_POSITION_ESTIMATE,
+                p1=self.get_sim_time(),  # transmit time
+                p2=0.05,  # processing delay, keeps the timestamp behind the EKF's IMU time
+                p3=10,  # accuracy
+                p5=int(truth.lat * 1e7),
+                p6=int(truth.lng * 1e7),
+                p7=float("NaN"),  # altitude
+                frame=mavutil.mavlink.MAV_FRAME_GLOBAL,
+                want_result=want_result,
+            )
+            for command in self.run_cmd_int, self.run_cmd:
+                command(
+                    mavutil.mavlink.MAV_CMD_EXTERNAL_WIND_ESTIMATE,
+                    p1=3,  # speed
+                    p3=90,  # direction
+                    want_result=want_result,
+                )
+        finally:
+            self.mav.mav.srcSystem, self.mav.mav.srcComponent = old_source
+        # setLatLng refuses estimates less than 200ms apart
+        self.delay_sim_time(0.5, reason="the next estimate")
+
+    def ExternalEstimateSource(self):
+        '''MAV_EST_SYSID and MAV_EST_COMPID choose the MAVLink source allowed to send external estimates'''
+        if not hasattr(mavutil.mavlink, 'MAV_CMD_EXTERNAL_POSITION_ESTIMATE'):
+            raise OldpymavlinkException("pymavlink too old; upgrade pymavlink to get MAV_CMD_EXTERNAL_POSITION_ESTIMATE")  # noqa
+        # with SetLatLngFusion an estimate is accepted while GPS is fused
+        self.set_parameter("EK3_OPTIONS", 16)
+        self.wait_ready_to_arm()
+
+        ACCEPTED = mavutil.mavlink.MAV_RESULT_ACCEPTED
+        DENIED = mavutil.mavlink.MAV_RESULT_DENIED
+        own = (self.mav.mav.srcSystem, self.mav.mav.srcComponent)
+        companion = (17, 191)
+
+        self.start_subtest("By default estimates from any source are accepted")
+        self.assert_parameter_value("MAV_EST_SYSID", 0)
+        self.assert_parameter_value("MAV_EST_COMPID", 0)
+        for source in own, companion, (18, 190):
+            self.send_external_estimates(source, ACCEPTED)
+
+        self.start_subtest("Only the source in MAV_EST_SYSID and MAV_EST_COMPID is accepted")
+        self.set_parameters({
+            "MAV_EST_SYSID": companion[0],
+            "MAV_EST_COMPID": companion[1],
+        })
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.send_external_estimates(companion, ACCEPTED)
+        self.send_external_estimates(own, DENIED)
+        self.wait_statustext("Estimate 43003 from %u/%u refused" % own, check_context=True)
+        self.send_external_estimates((companion[0], companion[1] + 1), DENIED)
+        self.send_external_estimates((companion[0] + 1, companion[1]), DENIED)
+        self.send_external_estimates(companion, ACCEPTED)
+        refusals = [m.text for m in self.context_collection('STATUSTEXT') if "refused (MAV_EST_*)" in m.text]
+        if len(refusals) != 1:
+            raise NotAchievedException("Expected one refusal text within 10s, got %s" % str(refusals))
+
+        if hasattr(mavutil.mavlink, 'MAVLINK_MSG_ID_GLOBAL_POSITION_SENSOR'):
+            self.delay_sim_time(10, reason="the refusal text to be allowed again")
+            self.progress("GLOBAL_POSITION_SENSOR from %u/%u" % own)
+            truth = self.get_location('SIMSTATE')
+            self.mav.mav.global_position_sensor_send(
+                self.sysid_thismav(),
+                1,
+                0,  # id
+                int(self.get_sim_time() * 1e6),  # time_usec
+                50000,  # processing_time
+                0,  # source
+                0,  # flags
+                int(truth.lat * 1e7),
+                int(truth.lng * 1e7),
+                float("NaN"),  # alt_ellipsoid
+                float("NaN"),  # alt
+                10,  # eph
+                float("NaN"),  # epv
+            )
+            self.wait_statustext("Estimate %u from %u/%u refused" %
+                                 ((mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_SENSOR,) + own),
+                                 check_context=True)
+        self.context_pop()
+
+        self.start_subtest("MAV_EST_COMPID 0 accepts any component of MAV_EST_SYSID")
+        self.set_parameter("MAV_EST_COMPID", 0)
+        self.send_external_estimates((companion[0], companion[1] + 1), ACCEPTED)
+        self.send_external_estimates((companion[0] + 1, companion[1]), DENIED)
+
+        self.start_subtest("MAV_EST_SYSID 0 accepts any system with MAV_EST_COMPID")
+        self.set_parameters({
+            "MAV_EST_SYSID": 0,
+            "MAV_EST_COMPID": companion[1],
+        })
+        self.send_external_estimates((companion[0] + 1, companion[1]), ACCEPTED)
+        self.send_external_estimates(own, DENIED)
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -9837,6 +9942,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.ExternalPositionEstimateNotAiding,
             self.ExternalPositionEstimateLargeAccuracy,
             self.ExternalPositionEstimateFusedKeepsVelocity,
+            self.ExternalEstimateSource,
             self.SagetechMXS,
             self.MAV_CMD_GUIDED_CHANGE_ALTITUDE,
             self.MAV_CMD_PREFLIGHT_CALIBRATION,
