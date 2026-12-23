@@ -618,7 +618,7 @@ const AP_Param::GroupInfo QuadPlane::var_info2[] = {
 
     // @Param: TRANS_FADE
     // @DisplayName: Transition roll and pitch gain fade
-    // @Description: Separate lift thrust aircraft only. Fraction of the VTOL roll and pitch rate controller gains left while the wing flies the aircraft in a transition. The control surfaces and the lift motors both answer the same rate error in a transition, and together they can oscillate. In a forward transition the gains go down as the airspeed nears AIRSPEED_MIN and the lift motors unload. In a back transition they start low and come back as the lift motors take the load, and in Q_TRANS_FADE_T at the latest. Without a healthy airspeed sensor, with the lift motors above 80% of the hover throttle, and in Q-assist the gains stay full. 1 turns the fade off.
+    // @Description: Separate lift thrust aircraft only. Fraction of the VTOL roll and pitch rate controller gains left while the wing flies the aircraft in a transition. The control surfaces and the lift motors both answer the same rate error in a transition, and together they can oscillate. In a forward transition the gains go down as the airspeed nears AIRSPEED_MIN and the lift motors unload. In a back transition they start low and come back as the lift motors take the load, and in Q_TRANS_FADE_T at the latest. Without a healthy airspeed sensor, with the lift motors above 80% of the hover throttle, and while Q-assist is forced on or acts on height or attitude the gains stay full. 1 turns the fade off.
     // @Range: 0.2 1
     // @Increment: 0.05
     // @User: Advanced
@@ -4550,7 +4550,9 @@ void SLT_Transition::fade_rate_gains()
 
     TransitionFade::Input in {};
     in.back_time_s = quadplane.trans_fade.back_time_s;
-    in.forward = !vtol && from_vtol && !in_forced_transition && transition_state != State::DONE;
+    // speed assist is a normal part of a transition from VTOL, the other kinds are not
+    const bool assist = quadplane.assist.in_force_assist() || quadplane.assist.in_alt_assist() || quadplane.assist.in_angle_assist();
+    in.forward = !vtol && from_vtol && !in_forced_transition && transition_state != State::DONE && !assist;
     in.back = vtol && fade_wing_ms != 0 && now - fade_wing_ms < in.back_time_s * 1000;
     in.airspeed_ok = quadplane.ahrs.using_airspeed_sensor() && quadplane.ahrs.airspeed_EAS(in.airspeed);
     in.airspeed_min = plane.aparm.airspeed_min;

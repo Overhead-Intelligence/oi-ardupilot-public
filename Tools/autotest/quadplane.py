@@ -2399,7 +2399,9 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.set_parameters({
             'Q_TRANS_FADE_T': 6,
             'LOG_DISARMED': 0,
+            'RC9_OPTION': 82,  # Q-assist: low disabled, middle normal, high forced
         })
+        self.set_rc(9, 1500)
 
         def fly(fade, stuck_pitot=False):
             '''forward and back transition, returns the QTRN and ATT messages'''
@@ -2474,6 +2476,33 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.progress("%u samples with the lift motors loaded, lowest gain %.2f" % (len(loaded), min(m.RPS for m in loaded)))
         if min(m.RPS for m in loaded) < 0.99:
             raise NotAchievedException("a stuck pitot turned the gains down in a hover")
+
+        self.start_subtest("Q-assist forced on through a forward transition keeps full gains")
+        self.set_parameter('Q_TRANS_FADE', 0.4)
+        self.reboot_sitl()
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.set_rc(9, 2000)
+        self.wait_airspeed(20, 40, timeout=120)
+        self.delay_sim_time(20)
+        self.set_rc(9, 1500)
+        self.change_mode('QLAND')
+        self.wait_disarmed(timeout=180)
+        dfreader = self.dfreader_for_current_onboard_log()
+        lowest = 1
+        count = 0
+        while True:
+            m = dfreader.recv_match(type='QTRN')
+            if m is None:
+                break
+            if not m.VT and m.St == 0:
+                count += 1
+                lowest = min(lowest, m.RPS)
+        self.progress("Q-assist forced: %u samples, lowest gain %.2f" % (count, lowest))
+        if count < 100 or lowest < 0.99:
+            raise NotAchievedException("gains at %.2f with Q-assist forced on (%u samples)" % (lowest, count))
 
     def TransitionAttitudeHold(self):
         '''Q_TRANS_HOLD holds attitude and a soft heading in the forward transition'''
