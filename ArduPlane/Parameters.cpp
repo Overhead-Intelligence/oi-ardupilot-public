@@ -1302,7 +1302,7 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
 
     // @Param: STALL_ASPD_XC
     // @DisplayName: Accelerated stall airspeed cross-check limit
-    // @Description: With STALL_OPTIONS bit 3, the airspeed used for the available load is the pitot airspeed raised toward the EKF wind-triangle airspeed when that is higher, by at most this amount. 0 uses the pitot only.
+    // @Description: With STALL_OPTIONS bit 3, the airspeed used for the available load is the pitot airspeed raised toward the EKF wind-triangle airspeed when that is higher, by at most this amount. Path following (PATH_OPTIONS) uses the same airspeed for its bank limit, whatever STALL_OPTIONS is, from 15 s after a transition or takeoff. 0 uses the pitot only.
     // @Units: m/s
     // @Range: 0 10
     // @Increment: 0.5

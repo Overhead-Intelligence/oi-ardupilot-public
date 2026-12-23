@@ -247,6 +247,7 @@ private:
     AP_L1_Control L1_controller{ahrs, &TECS_controller};
 #if AP_PATHCONTROL_ENABLED
     AP_PathControl path_controller{ahrs, L1_controller};
+    uint32_t path_not_allowed_ms;   // when path_controller was last not allowed to steer
 
     // the height path over terrain
     struct {
@@ -950,7 +951,7 @@ private:
     void update_load_factor(void);
     void apply_load_factor_roll_limits(void);
     void update_measured_load_factor(void);
-    float stall_margin_airspeed(void) const;
+    float stall_margin_airspeed(bool cross_check) const;
     void apply_load_factor_pitch_limit(void);
     bool stall_option_enabled(uint8_t bit) const;
     void adjust_altitude_target();

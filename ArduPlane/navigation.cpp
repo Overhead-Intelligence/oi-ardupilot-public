@@ -112,7 +112,14 @@ void Plane::navigate()
 #if HAL_QUADPLANE_ENABLED
     path_allowed &= !quadplane.in_vtol_mode() && !quadplane.in_assisted_flight() && !quadplane.in_frwd_transition();
 #endif
-    path_controller.set_stall_margin(smoothed_airspeed, is_positive(aparm.airspeed_stall) ? aparm.airspeed_stall.get() : aparm.airspeed_min / 1.05f);
+    // a pitot that reads low in a turn must not take away the bank of that
+    // turn. Not soon after a transition or takeoff: the wind estimate can
+    // still be several m/s out, just when the aircraft is slow
+    const uint32_t now_ms = AP_HAL::millis();
+    if (!path_allowed) {
+        path_not_allowed_ms = now_ms;
+    }
+    path_controller.set_stall_margin(stall_margin_airspeed(now_ms - path_not_allowed_ms > 15000), is_positive(aparm.airspeed_stall) ? aparm.airspeed_stall.get() : aparm.airspeed_min / 1.05f);
     path_controller.set_limits(path_allowed, roll_limit_cd * 0.01f, rollController.get_rate_max());
 #endif
 

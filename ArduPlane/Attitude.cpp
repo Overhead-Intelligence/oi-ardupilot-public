@@ -831,10 +831,10 @@ void Plane::update_measured_load_factor(void)
   can read low under load and in sideslip, so optionally raise it toward
   the EKF's wind-triangle airspeed, by at most STALL_ASPD_XC
  */
-float Plane::stall_margin_airspeed(void) const
+float Plane::stall_margin_airspeed(bool cross_check) const
 {
     float aspd = smoothed_airspeed;
-    if (stall_option_enabled(3) && is_positive(g2.stall_aspd_xc) && ahrs.using_airspeed_sensor()) {
+    if (cross_check && is_positive(g2.stall_aspd_xc) && ahrs.using_airspeed_sensor()) {
         Vector3f air_vec;
         if (ahrs.airspeed_vector_TAS(air_vec)) {
             const float eas = air_vec.length() / MAX(ahrs.get_EAS2TAS(), 0.1f);
@@ -997,7 +997,7 @@ void Plane::apply_load_factor_roll_limits(void)
     const uint32_t now_ms = AP_HAL::millis();
     const float dt = constrain_float((now_ms - stall_prot.last_roll_ms) * 0.001f, 0, 0.5f);
     stall_prot.last_roll_ms = now_ms;
-    stall_prot.airspeed = stall_margin_airspeed();
+    stall_prot.airspeed = stall_margin_airspeed(stall_option_enabled(3));
     stall_prot.available_lf = sq(stall_prot.airspeed / MAX(stall_airspeed_1g, 1));
     // allow at least the load of a 25 degree level turn, as above, so a pitot
     // reading low does not stop the aircraft turning; with full roll limits
