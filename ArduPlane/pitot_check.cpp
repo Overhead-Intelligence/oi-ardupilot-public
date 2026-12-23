@@ -10,7 +10,8 @@
 #define PITOT_WING_BAD_S 1.0f
 #define PITOT_WING_GOOD_S 30.0f
 // the pitot reads low when the wing is this much further from the reading than
-// PITOT_WING_ERR: sinking air shows up on this side more than rising air on the other
+// PITOT_WING_ERR: rising air shows up on this side, by more than sinking air on
+// the other
 #define PITOT_WING_LOW_SCALE 1.25f
 // it also reads low when the wing's airspeed is this many times the reading
 #define PITOT_WING_LOW_RATIO 2.0f
@@ -46,7 +47,7 @@ const AP_Param::GroupInfo PitotCheck::var_info[] = {
 
     // @Param: OPTIONS
     // @DisplayName: Airspeed sensor checks that need no GPS
-    // @Description: Checks of the airspeed sensors that need no GPS, 0 for none. Bit 0: before arming, each sensor in use must have read below PITOT_ZERO_MAX since the last flight and within the last 3 minutes, so a pitot holding water does not fly. In wind, cover the pitot for a few seconds just before arming. Bit 1: in wing-borne flight, a reading that has not changed at all for 2 s is a fault. Bit 2: in wing-borne flight, the angle the wing flies at must fit the airspeed reading (see PITOT_WING_ERR); needs AIRSPEED_STALL. A sensor with a fault is not used until it passes again: another healthy sensor takes over, or the aircraft flies without an airspeed sensor. If a low reading started a transition and there is no other airspeed, the transition then ends. Bit 3: only warn about faults in flight and keep using the sensor.
+    // @Description: Checks of the airspeed sensors that need no GPS, 0 for none. Bit 0: before arming, each sensor in use must have read below PITOT_ZERO_MAX since the last flight and within the last 3 minutes, so a pitot holding water does not fly. In wind, cover the pitot for a few seconds just before arming. Bit 0 does nothing when ARMING_SKIPCHK skips the airspeed check. Bit 1: in wing-borne flight, a reading that has not changed at all for 2 s is a fault. Bit 2: in wing-borne flight, the angle the wing flies at must fit the airspeed reading (see PITOT_WING_ERR); needs AIRSPEED_STALL. A sensor with a fault is not used until it passes again: another healthy sensor takes over, or the aircraft flies without an airspeed sensor. If a low reading started a transition and there is no other airspeed, the transition then ends. Bit 3: only warn about faults in flight and keep using the sensor. Fly with bit 3 first: steady rising or sinking air can make a good sensor fail bit 2.
     // @Bitmask: 0:Must read near zero before arming,1:Frozen reading,2:Wing angle does not fit the reading,3:In flight only warn
     // @User: Advanced
     AP_GROUPINFO("OPTIONS", 1, PitotCheck, options, 0),
@@ -62,7 +63,7 @@ const AP_Param::GroupInfo PitotCheck::var_info[] = {
 
     // @Param: WING_ERR
     // @DisplayName: Largest difference between the wing's angle and the airspeed reading
-    // @Description: With PITOT_OPTIONS bit 2, the largest difference, averaged over about 4 s, between the angle of attack measured from pitch and climb angle and the angle of attack the airspeed reading needs. A larger angle than the reading needs means the sensor reads high; 1.25 times this the other way means it reads low, as does a wing that carries the aircraft at more than twice the airspeed the reading shows, or at a reading below 0.7 times AIRSPEED_STALL with the lift motors off. A wing that stays past its stall angle with the lift motors off, at a reading above AIRSPEED_STALL, counts as a sensor that reads high. Not checked beyond 60 degrees of bank or 30 degrees of pitch. Rising and sinking air, and sideslip in turns, cause several degrees, so set it from the aircraft's own logs, above the largest PTCK.Dif of flights with a good sensor.
+    // @Description: With PITOT_OPTIONS bit 2, the largest difference, averaged over about 4 s, between the angle of attack measured from pitch and climb angle and the angle of attack the airspeed reading needs. A larger angle than the reading needs means the sensor reads high; 1.25 times this the other way means it reads low, as does a wing that carries the aircraft at more than twice the airspeed the reading shows, or at a reading below 0.7 times AIRSPEED_STALL with the lift motors off. A wing that stays past its stall angle with the lift motors off, at a reading above AIRSPEED_STALL, counts as a sensor that reads high. Not checked beyond 60 degrees of bank or 30 degrees of pitch. Rising and sinking air, and sideslip in turns, cause several degrees: at 22 m/s and the default limits, about 10 s of sinking air at 3 m/s or of rising air at 4 m/s make a good sensor fail. So set it from the aircraft's own logs, above the largest PTCK.Dif of flights with a good sensor.
     // @Units: deg
     // @Range: 4 15
     // @Increment: 0.5
