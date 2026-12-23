@@ -2732,6 +2732,8 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.set_rc(3, 1540)
         self.change_mode('FBWA')
         self.delay_sim_time(20)
+        # a reading only this low is found late while the EKF's pitch is too high
+        wait_pitch_drift(-20, 1)
         check_fault("No GPS, EKF without aiding, flown by hand", 'SIM_ARSPD_RATIO', ratio / 0.6**2,
                     'Airspeed 1 reads low for the wing, not used')
         self.set_rc(2, 1500)
