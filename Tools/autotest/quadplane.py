@@ -2397,7 +2397,6 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 800, 200, 50),
         ])
         self.set_parameters({
-            'Q_TRANS_FADE_T': 6,
             'LOG_DISARMED': 0,
             'RC9_OPTION': 82,  # Q-assist: low disabled, middle normal, high forced
         })
@@ -2476,6 +2475,46 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.progress("%u samples with the lift motors loaded, lowest gain %.2f" % (len(loaded), min(m.RPS for m in loaded)))
         if min(m.RPS for m in loaded) < 0.99:
             raise NotAchievedException("a stuck pitot turned the gains down in a hover")
+
+        self.start_subtest("The gains stay down until the lift motors take load in an automatic landing")
+        self.set_parameters({
+            'Q_TRANS_FADE': 0.4,
+            'Q_RTL_MODE': 1,
+        })
+        self.reboot_sitl()
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_current_waypoint(3, timeout=200)
+        self.change_mode('RTL')
+        self.wait_disarmed(timeout=300)
+        dfreader = self.dfreader_for_current_onboard_log()
+        start_us = None
+        load_us = None
+        gain = 1
+        while load_us is None:
+            m = dfreader.recv_match(type=['MSG', 'QTUN', 'QTRN'])
+            if m is None:
+                raise NotAchievedException("no load on the lift motors after the airbrake")
+            if m.get_type() == 'MSG':
+                if m.Message.startswith('VTOL airbrake'):
+                    start_us = m.TimeUS
+            elif start_us is None or m.TimeUS - start_us < 1000000:
+                continue
+            elif m.get_type() == 'QTRN':
+                gain = m.RPS
+                gain_us = m.TimeUS
+            elif m.ThO > 0.3 * m.ThH:
+                load_us = m.TimeUS
+        if load_us - gain_us > 300000:
+            # QTRN stops when the back transition of the fade ends
+            gain = 1
+        self.progress("automatic landing: load on the lift motors after %.1f s, gain %.2f then" %
+                      ((load_us - start_us) * 1e-6, gain))
+        if gain > 0.8:
+            raise NotAchievedException("gains back at %.2f before the lift motors took load" % gain)
+        self.set_parameter('Q_RTL_MODE', 0)
 
         self.start_subtest("Q-assist forced on through a forward transition keeps full gains")
         self.set_parameter('Q_TRANS_FADE', 0.4)

@@ -626,12 +626,12 @@ const AP_Param::GroupInfo QuadPlane::var_info2[] = {
 
     // @Param: TRANS_FADE_T
     // @DisplayName: Back transition gain fade time
-    // @Description: The gains that Q_TRANS_FADE turns down are full again this long after the lift motors start in a back transition, whatever the airspeed and the lift motor load are. 0 keeps full gains in back transitions.
+    // @Description: The gains that Q_TRANS_FADE turns down are full again this long after the lift motors start in a back transition, whatever the airspeed and the lift motor load are. In an automatic landing the lift motors start with the airbrake and can idle for 8 to 13 s before they take load. The fade ends in the second half of this time, so a short one gives full gains back too early. 0 keeps full gains in back transitions.
     // @Units: s
-    // @Range: 0 15
+    // @Range: 0 30
     // @Increment: 0.5
     // @User: Advanced
-    AP_GROUPINFO("TRANS_FADE_T", 62, QuadPlane, trans_fade.back_time_s, 6),
+    AP_GROUPINFO("TRANS_FADE_T", 62, QuadPlane, trans_fade.back_time_s, 20),
 
     AP_GROUPEND
 };
