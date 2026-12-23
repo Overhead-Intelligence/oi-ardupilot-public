@@ -522,6 +522,11 @@ void Plane::calc_throttle()
 
     // Read the TECS throttle output and set it to the throttle channel.
     float commanded_throttle = TECS_controller.get_throttle_demand();
+#if AP_ENERGYCONTROL_ENABLED
+    if (energy_control.active) {
+        commanded_throttle = energy_controller.get_throttle_demand() * 100.0f;
+    }
+#endif
     SRV_Channels::set_output_scaled(SRV_Channel::k_throttle, commanded_throttle);
 }
 
@@ -649,6 +654,11 @@ int16_t Plane::calc_nav_yaw_ground(void)
 void Plane::calc_nav_pitch()
 {
     int32_t commanded_pitch = TECS_controller.get_pitch_demand();
+#if AP_ENERGYCONTROL_ENABLED
+    if (energy_control.active) {
+        commanded_pitch = degrees(energy_controller.get_pitch_demand_rad()) * 100.0f;
+    }
+#endif
     nav_pitch_cd = constrain_int32(commanded_pitch, pitch_limit_min*100, aparm.pitch_limit_max.get()*100);
     apply_load_factor_pitch_limit();
 }

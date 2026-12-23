@@ -76,6 +76,9 @@ const AP_Scheduler::Task Plane::scheduler_tasks[] = {
     SCHED_TASK(update_compass,         10,    200,  39),
     SCHED_TASK(calc_airspeed_errors,   10,    100,  42),
     SCHED_TASK(update_alt,             10,    200,  45),
+#if AP_ENERGYCONTROL_ENABLED
+    SCHED_TASK(energy_control_plan,     5,    800,  46),
+#endif
     SCHED_TASK(adjust_altitude_target, 10,    200,  48),
 #if AP_ADVANCEDFAILSAFE_ENABLED
     SCHED_TASK(afs_fs_check,           10,    100,  51),
@@ -188,6 +191,12 @@ void Plane::ahrs_update()
         roll_limit_cd *= ahrs.cos_pitch();
         pitch_limit_min *= fabsf(ahrs.cos_roll());
     }
+#if AP_ENERGYCONTROL_ENABLED
+    if (energy_control.active) {
+        // a stalled wing only flies again with the nose further down
+        pitch_limit_min = MIN(pitch_limit_min, degrees(energy_controller.get_pitch_below_limit_rad()));
+    }
+#endif
 
     // updated the summed gyro used for ground steering and
     // auto-takeoff. Dot product of DCM.c with gyro vector gives earth
@@ -244,6 +253,10 @@ void Plane::update_speed_height(void)
 	    // takeoff detection
         TECS_controller.update_50hz();
     }
+
+#if AP_ENERGYCONTROL_ENABLED
+    energy_control_update();
+#endif
 
 #if HAL_QUADPLANE_ENABLED
     if (quadplane.in_vtol_mode() ||
@@ -679,6 +692,12 @@ void Plane::update_alt()
                                                  tecs_hgt_afe(),
                                                  stall_prot.tecs_lf,
                                                  g.pitch_trim.get());
+#if AP_ENERGYCONTROL_ENABLED
+        energy_control.tecs_ran_ms = AP_HAL::millis();
+        if (energy_control.active) {
+            TECS_controller.follow(energy_controller.get_throttle_demand(), energy_controller.get_pitch_demand_rad());
+        }
+#endif
     }
 }
 
