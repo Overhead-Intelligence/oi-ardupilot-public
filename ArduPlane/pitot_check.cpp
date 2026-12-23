@@ -15,6 +15,9 @@
 #define PITOT_WING_LOW_SCALE 1.25f
 // it also reads low when the wing's airspeed is this many times the reading
 #define PITOT_WING_LOW_RATIO 2.0f
+// where DCM's pitch decides that, the EKF's has to give at least this many times
+// the reading: when it has drifted up the wing looks up to a quarter slower
+#define PITOT_WING_LOW_RATIO_DRIFT 1.5f
 // how long the wing's airspeed from before the lift motors came on counts for that, ms
 #define PITOT_WING_LOW_RATIO_HOLD_MS 2500
 // and when the wing alone carries the aircraft at a reading below this part of its stall speed
@@ -430,10 +433,23 @@ void PitotCheck::check_wing(uint8_t i, float dt)
     // too high
     if (wing_state == WingState::WING_ONLY) {
         s.wing_only_eas = s.wing_eas;
+        // DCM is off for a while after the lift motors have run
+        s.wing_only_eas_dcm = wing_only_s > PITOT_LIFT_SETTLE_S ? MIN(s.wing_dcm.wing_eas, float(plane.aparm.airspeed_max.get())) : 0;
         s.wing_only_ms = s.wing_eas_ms;
     }
-    const bool low_airspeed = s.wing_only_ms != 0 && now_ms - s.wing_only_ms <= PITOT_WING_LOW_RATIO_HOLD_MS &&
-                              s.wing_only_eas > in.eas * PITOT_WING_LOW_RATIO;
+    const bool wing_only_counts = s.wing_only_ms != 0 && now_ms - s.wing_only_ms <= PITOT_WING_LOW_RATIO_HOLD_MS;
+    const float low_eas = in.eas * PITOT_WING_LOW_RATIO;
+    const bool low_airspeed = wing_only_counts && s.wing_only_eas > low_eas;
+    // a pitch that has drifted up makes the wing look slower than it is and the
+    // pitot look high, and both can hide a low reading. DCM's pitch does not
+    // drift, so then it decides. The EKF's has to agree as far as its drift
+    // allows, because in a stall, with the nose swinging up and down, DCM's is
+    // off by up to 10 deg for a second or two. The averaged difference has
+    // hardly moved when the lift motors take over the load, so it only must not
+    // say that the pitot reads high
+    const bool low_airspeed_dcm = wing_only_counts && !ekf_sure && s.wing_only_eas_dcm > low_eas &&
+                                  s.wing_only_eas > in.eas * PITOT_WING_LOW_RATIO_DRIFT &&
+                                  diff_dcm < limit * 0.5f;
 
     // with the lift motors helping, their share is only known roughly. A share
     // taken too large makes the pitot look high, so then only look for low
@@ -442,7 +458,7 @@ void PitotCheck::check_wing(uint8_t i, float dt)
     // The rest needs the attitude, which can be too far off to show a low
     // reading before the aircraft has dived into the ground
     const bool below_stall = wing_state == WingState::WING_ONLY && in.eas < s.wing.stall_eas * PITOT_WING_LOW_STALL_SCALE;
-    const bool low = diff < -limit * PITOT_WING_LOW_SCALE || (low_airspeed && diff < 0) || below_stall;
+    const bool low = diff < -limit * PITOT_WING_LOW_SCALE || (low_airspeed && diff < 0) || low_airspeed_dcm || below_stall;
     float diff_good = diff;
     if (!ekf_sure) {
         // a pitch that has drifted up makes a good pitot look high, never low.
@@ -460,7 +476,7 @@ void PitotCheck::check_wing(uint8_t i, float dt)
     s.wing_bad_s = (high || low) ? s.wing_bad_s + dt : 0;
     if (!wing_tells) {
         // hardly any load on the wing, so it cannot show that the sensor is good
-    } else if (fabsf(diff_good) < limit * 0.5f && !low_airspeed && !below_stall) {
+    } else if (fabsf(diff_good) < limit * 0.5f && !low_airspeed && !low_airspeed_dcm && !below_stall) {
         s.wing_good_s += dt;
     } else {
         s.wing_good_s = 0;

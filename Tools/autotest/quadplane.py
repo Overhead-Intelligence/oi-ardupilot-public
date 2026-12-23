@@ -2687,6 +2687,20 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.wait_statustext('Airspeed 1 passes its checks again', check_context=True, timeout=120)
             self.delay_sim_time(20)
 
+        def wait_pitch_drift(low, high):
+            '''wait until the EKF's pitch has been too high by low to high degrees for 4 s'''
+            # it comes and goes in the turn. At AHRS_OPTIONS 0 the aircraft flies
+            # on DCM now, and the EKF's attitude is the second one
+            message = 'AHRS2' if ahrs_options == 0 else 'ATTITUDE'
+            self.set_message_rate_hz(message, 10)
+
+            def pitch_drift():
+                sim = self.assert_receive_message('SIM_STATE', timeout=10)
+                ekf = self.assert_receive_message(message, timeout=10)
+                return math.degrees(ekf.pitch - sim.pitch)
+            self.wait_and_maintain_range(
+                "EKF pitch error", low, high, pitch_drift, minimum_duration=4, timeout=300)
+
         check_fault("No GPS", 'SIM_ARSPD_FAIL', 0.1, 'Airspeed 1 reading is frozen, not used')
 
         # the lift motors came on and the sensor was out, so the EKF had nothing
@@ -2694,7 +2708,18 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         if not self.statustext_in_collections('EKF3 IMU0 stopped aiding'):
             raise NotAchievedException("the EKF still has aiding")
         check_good_sensor("No GPS, EKF without aiding", 120)
-        check_fault("No GPS, EKF without aiding", 'SIM_ARSPD_RATIO', ratio * 7, 'Airspeed 1 reads low for the wing, not used')
+        # a steady turn from here on, because in AUTO the aircraft pulls hard to
+        # get back onto its circle and can stall, which looks like a high reading.
+        # With half the bank the EKF's pitch hardly drifts at AHRS_OPTIONS 0
+        self.set_rc(1, 1700)
+        self.set_rc(3, 1500)
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        # with the EKF's pitch too high the wing seems to fly slower than it
+        # does, and by the EKF's pitch alone this reading would not look low
+        wait_pitch_drift(2.5, 20)
+        check_fault("No GPS, EKF without aiding", 'SIM_ARSPD_RATIO', ratio / 0.4**2,
+                    'Airspeed 1 reads low for the wing, not used')
         # with no help from the lift motors the aircraft dives to gain speed, and
         # that unloads the wing as well
         self.set_parameter('Q_ASSIST_SPEED', -1)
@@ -2712,8 +2737,6 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.set_rc(2, 1500)
         self.set_parameter('Q_ASSIST_SPEED', 18.5)
 
-        # a gentle turn, because in AUTO the aircraft pulls hard to get back
-        # onto its circle and can stall, which looks like a high reading
         self.set_rc(3, 1500)
         self.change_mode('FBWB')
         self.delay_sim_time(20)

@@ -71,6 +71,7 @@ private:
         float wing_eas;               // airspeed of the wing when it last carried most of the weight
         uint32_t wing_eas_ms;         // when that was, 0 for never
         float wing_only_eas;          // airspeed of the wing when the lift motors were last off
+        float wing_only_eas_dcm;      // the same with DCM's pitch, 0 when DCM had not settled
         uint32_t wing_only_ms;        // when that was, 0 for never
         uint8_t faults;
     } state[AIRSPEED_MAX_SENSORS];
