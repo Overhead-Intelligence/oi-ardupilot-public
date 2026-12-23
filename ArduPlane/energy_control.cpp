@@ -209,7 +209,11 @@ void Plane::energy_control_plan()
     if (!e.active ||
         !target_altitude.terrain_following ||
         g.terrain_lookahead <= 0 ||
+        (control_mode == &mode_rtl && !rtl.done_climb &&
+         (g2.rtl_climb_min > 0 || flight_option_enabled(FlightOptions::CLIMB_BEFORE_TURN))) ||
         !energy_control_get_track(track)) {
+        // no plan here, or RTL first has to climb, which only the height
+        // demand of TECS knows about
         e.planned_ms = 0;
         return;
     }
