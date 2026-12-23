@@ -942,9 +942,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # limit and the pitch limit must both have acted, but not the roll
         # limit alone; the roll limit must have kept its 25 degree floor, and
         # the pitch cap must have come back no faster than 15 deg/s, be gone
-        # in FBWA, stay off above AIRSPEED_MAX and not be held up to limit the
-        # dip while the bank overshoots; and a pitot that reads low must have
-        # been raised. STLP is only written with STALL_OPTIONS set
+        # in FBWA and stay off above AIRSPEED_MAX; and a pitot that reads low
+        # must have been raised. STLP is only written with STALL_OPTIONS set
         dfreader = self.dfreader_for_current_onboard_log()
         airspeed_max = self.get_parameter("AIRSPEED_MAX")
         samples = 0
@@ -976,27 +975,10 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         alone_acted = 0
         measured_over = 0
         asked_over = 0
-        # bank beyond the demand, which fades at 20 deg/s, and the height
-        # under the demand; and in how many samples with such an overshoot
-        # the limit on the dip would have held the pitch limit up, and did
-        demand = 90
-        overshoot = 0
-        att_us = 0
-        below = 0
-        dip_wanted = 0
-        dip_acted = 0
         while True:
-            m = dfreader.recv_match(type=['STLP', 'PARM', 'MODE', 'ARSP', 'ATT', 'TECS'])
+            m = dfreader.recv_match(type=['STLP', 'PARM', 'MODE', 'ARSP'])
             if m is None:
                 break
-            if m.get_type() == 'ATT':
-                demand = max(abs(m.DesRoll), demand - 20 * (m.TimeUS - att_us) * 1.0e-6)
-                overshoot = abs(m.Roll) - demand
-                att_us = m.TimeUS
-                continue
-            if m.get_type() == 'TECS':
-                below = m.hdem - m.h
-                continue
             if m.get_type() == 'ARSP':
                 if m.I == 0:
                     pitot = m.Airspeed
@@ -1053,10 +1035,6 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             if m.Act & 2:
                 pitch_limited += 1
             lowest_roll_limit = min(lowest_roll_limit, m.RL)
-            if overshoot > 8:
-                sink = max(7 - below, 0)
-                dip_wanted += m.PC < -math.degrees(math.asin(min(sink / max(m.As, 1), 1))) - 1
-                dip_acted += m.Act & 8 > 0
             slow = m.PC < 90 and m.NAl < 2.4 and m.As < airspeed_max - 0.5
             if slow and last is not None:
                 dt = (m.TimeUS - last.TimeUS) * 1.0e-6
@@ -1079,8 +1057,6 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("STLP: airspeed %.2f m/s over a pitot that reads low (%u samples)" % (mean_raised, len(raised)))
         self.progress("STLP: roll limit without the pitch limit wanted in %u samples, active in %u" %
                       (alone_wanted, alone_acted))
-        self.progress("STLP: limit on the dip wanted in %u samples of a bank overshoot, active in %u" %
-                      (dip_wanted, dip_acted))
         if samples == 0:
             raise NotAchievedException("no STLP log messages with the measured load in use")
         if speed_raised == 0:
@@ -1111,10 +1087,6 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("test setup: nothing called for the roll limit without the pitch limit")
         if alone_acted > 0:
             raise NotAchievedException("the roll limit acted without the pitch limit (%u samples)" % alone_acted)
-        if dip_acted > 0:
-            raise NotAchievedException("the limit on the dip did not give way to a bank overshoot (%u samples)" % dip_acted)
-        if dip_wanted == 0:
-            raise NotAchievedException("test setup: no bank overshoot where the limit on the dip had to give way")
         if measured_over < 0.1:
             raise NotAchievedException("test setup: without AIRSPEED_STALL the load stayed under what AIRSPEED_MAX allows")
         if asked_over > 0.01:
@@ -1194,21 +1166,14 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # let go at once, the nose comes up into a stall
         release_rates = []
         last = None
-        # in rough air the pitch limit must not take the aircraft far under
-        # its height either
         params = {}
-        deepest = None
         dfreader = self.dfreader_for_current_onboard_log()
         while True:
-            m = dfreader.recv_match(type=["STLP", "TECS", "PARM"])
+            m = dfreader.recv_match(type=["STLP", "PARM"])
             if m is None:
                 break
             if m.get_type() == "PARM":
                 params[m.Name] = m.Value
-                continue
-            if m.get_type() == "TECS":
-                if params.get("SIM_WIND_TURB") == 2 and params.get("STALL_GUST_K") == 0:
-                    deepest = max(m.hdem - m.h, deepest or 0)
                 continue
             if last is not None and m.TimeUS - last.TimeUS < 300000:
                 if min(m.NAl, last.NAl) > 2.6:
@@ -1233,11 +1198,6 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if len(too_fast) > 1:
             raise NotAchievedException("the pitch limit let go too fast above AIRSPEED_MAX (%u samples, up to %.1f deg/s)" %
                                        (len(too_fast), max(too_fast)))
-        if deepest is None:
-            raise NotAchievedException("test setup: no height logged in rough air without the gust margin")
-        self.progress("in rough air at most %.1f m under the height demand" % deepest)
-        if deepest > 12:
-            raise NotAchievedException("the pitch limit took the aircraft %.1f m under its height" % deepest)
 
         self.fly_home_land_and_disarm()
 

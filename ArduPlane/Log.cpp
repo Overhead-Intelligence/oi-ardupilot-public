@@ -133,7 +133,7 @@ void Plane::Log_Write_Control_Tuning()
 // @Field: NAl: allowed load factor, NAv/STALL_LF_MARGIN with a floor
 // @Field: RL: dynamic roll limit
 // @Field: PC: pitch demand cap, 90 when none
-// @Field: Act: active limits, bit 0 roll, bit 1 pitch, bit 2 pitch limit passed to TECS, bit 3 pitch limit held up to limit the dip
+// @Field: Act: active limits, bit 0 roll, bit 1 pitch, bit 2 pitch limit passed to TECS
 void Plane::Log_Write_Stall_Protection()
 {
     if (!aparm.stall_prevention || g2.stall_options.get() == 0) {

@@ -779,7 +779,7 @@ void Plane::update_measured_load_factor(void)
         // approach, which takes it from TECS directly. Its cap and its
         // flags mean nothing now, in the log or on the way back
         stall_prot.pitch_cap_deg = 90;
-        stall_prot.active &= ~14U;
+        stall_prot.active &= ~6U;
     }
 
     // specific force along body Z: -1 g in level flight
@@ -870,74 +870,23 @@ float Plane::stall_margin_airspeed(void) const
 // no new pitch cap while the allowed load factor is above this
 #define PITCH_CAP_MAX_LF 2.5f
 
-// how far under its height the pitch cap may ask for a descent, m, and the
-// time constant with which it levels off there, s
-#define PITCH_CAP_DIP 7.0f
-#define PITCH_CAP_DIP_TC 1.0f
-
-// no such limit while the bank is, or just was, this far beyond its demand, deg
-#define PITCH_CAP_DIP_BANK 6.0f
-
-/*
-  the lowest the pitch cap may go, relative to PTCH_TRIM_DEG like
-  nav_pitch_cd.
-
-  The cap is set from where the nose is, so in rough air each gust took it
-  further down: the nose walked down to -10 degrees with the wing nowhere
-  near the stall, and the aircraft dipped 10 to 17 m in light turbulence
-  before TECS pulled it up again. So the cap may ask for less sink the
-  further the aircraft is under its height, and from PITCH_CAP_DIP down for
-  level flight at the lowest. Leaving room for a climb of 2 m/s there cost
-  more stalls and saved no height. Stepping in earlier, with 8 m and 2 s,
-  kept a light aircraft from picking up speed 3 m under its height, and it
-  went on porpoising against the cap in calm air. This only holds the cap
-  up: the pitch demand stays what TECS asks for, or less.
-
-  The price is speed. The aircraft trades less height for it, so in rough
-  air it stalls briefly more often.
-
-  Not while the bank overshoots its demand. There the wing does carry too
-  much, giving up height is what unloads it, and a stall costs far more
-  height than the dip
- */
-float Plane::stall_pitch_cap_floor(float dt)
-{
-    // let the demand fade, so that rolling out of a turn is not taken for an
-    // overshoot, and the overshoot too, so that a bank that swings around
-    // its demand counts as one all the time
-    stall_prot.bank_demand_deg = MAX(fabsf(nav_roll_cd * 0.01f), stall_prot.bank_demand_deg - 20.0f * dt);
-    stall_prot.bank_over_deg = MAX(fabsf(ahrs.get_roll_deg()) - stall_prot.bank_demand_deg,
-                                   stall_prot.bank_over_deg - 5.0f * dt);
-    if (stall_prot.bank_over_deg > PITCH_CAP_DIP_BANK) {
-        return -90;
-    }
-    const float sink_rate = MAX((PITCH_CAP_DIP - TECS_controller.get_height_error()) / PITCH_CAP_DIP_TC, 0.0f);
-    const float tas = MAX(stall_prot.airspeed * ahrs.get_EAS2TAS(), 1.0f);
-    return -degrees(asinf(MIN(sink_rate / tas, 1.0f)));
-}
-
 /*
   with STALL_OPTIONS bit 2, stop the pitch demand from rising while the
   measured load (0.2 s ahead while it rises) is above the allowed load. The cap sits below the
   current pitch, by 20 degrees per g of excess load (at most 10 degrees),
-  but no lower than stall_pitch_cap_floor(), and comes back gradually once
-  the load is under the allowed load
+  and comes back gradually once the load is under the allowed load
  */
 void Plane::apply_load_factor_pitch_limit(void)
 {
     const uint32_t now_ms = AP_HAL::millis();
     float dt = (now_ms - stall_prot.last_pitch_ms) * 0.001f;
     if (dt > 0.5f) {
-        // not called for a while: a cap left from before means nothing now,
-        // and the bank is not an overshoot of the new demand
+        // not called for a while: a cap left from before means nothing now
         dt = 0;
         stall_prot.pitch_cap_deg = 90;
-        stall_prot.bank_demand_deg = fabsf(ahrs.get_roll_deg());
-        stall_prot.bank_over_deg = 0;
     }
     stall_prot.last_pitch_ms = now_ms;
-    stall_prot.active &= ~14U;
-    const float floor_deg = stall_pitch_cap_floor(dt);
+    stall_prot.active &= ~6U;
     if (!stall_prot.measured_valid || !stall_option_enabled(2) || !is_positive(aparm.airspeed_stall)) {
         // the load the wing can take needs the stall speed: AIRSPEED_MIN is
         // normally well above it, and would hold the aircraft off AIRSPEED_MIN
@@ -961,14 +910,16 @@ void Plane::apply_load_factor_pitch_limit(void)
 
       The same holds at AIRSPEED_MAX, which can be the lower of the two
       speeds (AIRSPEED_STALL 19.5, AIRSPEED_MAX 30: 2.5 g is at 32.3 m/s):
-      there TECS needs the nose up to slow down, and the cap held the
-      aircraft above AIRSPEED_MAX for a third of a flight in strong
-      turbulence.
+      there TECS needs the nose up to slow down, and the cap would hold the
+      aircraft above AIRSPEED_MAX.
 
-      A cap still on comes back no faster there either. Let go at once, 12 to
-      15 m under the height, the nose came up 25 degrees within a second. In
-      4 of 296 flights that pull stalled the wing at 30 to 34 m/s and cost
-      74 to 116 m
+      A cap still on comes back no faster there either. Let go at once, the
+      nose came up 25 degrees within a second and the wing stalled at 30 to
+      34 m/s.
+
+      The price is height: in rough air the aircraft flies 10 to 30 m low.
+      Do not hold the cap up to save it: without the speed it gains by going
+      down, the aircraft stalls more often
      */
     const float demand_deg = nav_pitch_cd * 0.01f;
     const bool fast = stall_prot.allowed_lf > PITCH_CAP_MAX_LF ||
@@ -979,10 +930,6 @@ void Plane::apply_load_factor_pitch_limit(void)
     if (overloaded) {
         // nav_pitch_cd is relative to PTCH_TRIM_DEG
         target_deg = ahrs.get_pitch_deg() - g.pitch_trim - MIN(20.0f * excess, 10.0f);
-        if (target_deg < floor_deg) {
-            target_deg = floor_deg;
-            stall_prot.active |= 8U;
-        }
     }
     if (target_deg < stall_prot.pitch_cap_deg) {
         stall_prot.pitch_cap_deg = target_deg;

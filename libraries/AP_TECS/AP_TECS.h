@@ -115,11 +115,6 @@ public:
         return _hgt_rate_dem;
     }
 
-    // return how far the height estimate is under the height demand, in m
-    float get_height_error(void) const {
-        return _hgt_dem - _height;
-    }
-
     // set path_proportion
     void set_path_proportion(float path_proportion) {
         _path_proportion = constrain_float(path_proportion, 0.0f, 1.0f);
