@@ -935,6 +935,82 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.assert_current_onboard_log_contains_message("STLP")
         self.fly_home_land_and_disarm()
 
+    def PathControl(self):
+        '''path following with planned turns (PATH_OPTIONS) against L1'''
+        self.set_parameters({
+            "SIM_WIND_SPD": 5,
+            "SIM_WIND_DIR": 200,
+        })
+        # lines 600 m apart: each leg after a right angle turn
+        wp = mavutil.mavlink.MAV_CMD_NAV_WAYPOINT
+        points = [(300, 0), (300, 900), (900, 900), (900, 0), (1500, 0), (1500, 900)]
+        self.upload_simple_relhome_mission(
+            [(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 80)] +
+            [(wp, n, e, 100) for (n, e) in points])
+        self.takeoff(alt=80, mode='TAKEOFF')
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        home = self.home_position_as_mav_location()
+
+        def furthest_past_the_line():
+            '''fly the mission. Returns the furthest it went past a new line'''
+            self.change_mode('GUIDED')
+            self.set_current_waypoint(2)
+            self.change_mode('AUTO')
+            furthest = 0
+            seq = None
+            tstart = self.get_sim_time()
+            while True:
+                if self.get_sim_time_cached() - tstart > 400:
+                    raise NotAchievedException("mission not finished")
+                m = self.mav.recv_match(type=['MISSION_CURRENT', 'GLOBAL_POSITION_INT'], blocking=True, timeout=5)
+                if m is None:
+                    raise NotAchievedException("no telemetry")
+                if m.get_type() == 'MISSION_CURRENT':
+                    seq = m.seq
+                    if seq == len(points) + 1:
+                        return furthest
+                    continue
+                if seq is None or seq < 4:
+                    continue
+                here = mavutil.location(m.lat * 1e-7, m.lon * 1e-7)
+                north = (here.lat - home.lat) * 111319.5
+                east = (here.lng - home.lng) * 111319.5 * math.cos(math.radians(home.lat))
+                # the leg from b to c, and the side of it that a isn't on
+                a, b, c = points[seq-4], points[seq-3], points[seq-2]
+                length = math.hypot(c[0]-b[0], c[1]-b[1])
+
+                def across(n, e):
+                    return ((c[0]-b[0]) * (e-b[1]) - (c[1]-b[1]) * (n-b[0])) / length
+
+                past = across(north, east) * (-1 if across(*a) > 0 else 1)
+                furthest = max(furthest, past)
+
+        self.set_message_rate_hz('GLOBAL_POSITION_INT', 10)
+        past = {}
+        for options in (0, 3):
+            self.start_subtest("PATH_OPTIONS=%u" % options)
+            self.set_parameter("PATH_OPTIONS", options)
+            past[options] = furthest_past_the_line()
+            self.progress("PATH_OPTIONS=%u: %.1f m past the line" % (options, past[options]))
+        if past[3] > 8 or past[3] > 0.5 * past[0]:
+            raise NotAchievedException("turns not planned well (%.1f m, L1 %.1f m)" % (past[3], past[0]))
+
+        self.start_subtest("loiter")
+        self.set_parameter("WP_LOITER_RAD", 120)
+        self.change_mode('LOITER')
+        self.delay_sim_time(30)
+        center = self.assert_receive_message('POSITION_TARGET_GLOBAL_INT', timeout=5)
+        center = mavutil.location(center.lat_int * 1e-7, center.lon_int * 1e-7)
+        # the radius grows with the square of true over equivalent airspeed
+        radius = 120 * 1.07
+        tstart = self.get_sim_time()
+        while self.get_sim_time_cached() - tstart < 60:
+            distance = self.get_distance(self.mav.location(), center)
+            if abs(distance - radius) > 8:
+                raise NotAchievedException("%.1f m from the centre of a %.0f m loiter" % (distance, radius))
+
+        self.fly_home_land_and_disarm(timeout=300)
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -8337,6 +8413,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.DeepStall,
             self.AcceleratedStallProtection,
             self.StallGustMargin,
+            self.PathControl,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,
