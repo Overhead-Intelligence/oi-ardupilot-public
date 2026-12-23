@@ -2414,7 +2414,17 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.arm_vehicle()
             if stuck_pitot:
                 self.wait_altitude(15, 60, relative=True, timeout=120)
-                self.set_parameter('SIM_ARSPD_FAIL', 25)
+                # no forward thrust for the first seconds of the transition, so
+                # that the lift motors carry the aircraft for longer than the
+                # 2 s in which the gains are full whatever the load is
+                self.set_parameters({
+                    'SIM_ARSPD_FAIL': 25,
+                    'SIM_ENGINE_MUL': 0,
+                    'SIM_ENGINE_FAIL': 1 << 2,
+                })
+                self.wait_statustext('Transition (started|airspeed wait)', regex=True, check_context=True, timeout=120)
+                self.delay_sim_time(8)
+                self.set_parameter('SIM_ENGINE_FAIL', 0)
             self.wait_statustext('Transition done', check_context=True, timeout=120)
             self.set_parameter('SIM_ARSPD_FAIL', 0)
             self.delay_sim_time(20)
@@ -2425,13 +2435,35 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.wait_disarmed(timeout=180)
             self.zero_throttle()
             dfreader = self.dfreader_for_current_onboard_log()
-            msgs = {'QTRN': [], 'ATT': []}
+            msgs = {'QTRN': [], 'ATT': [], 'ATSC': []}
             while True:
-                m = dfreader.recv_match(type=['QTRN', 'ATT'])
+                m = dfreader.recv_match(type=['QTRN', 'ATT', 'ATSC'])
                 if m is None:
                     break
                 msgs[m.get_type()].append(m)
+            check_applied(msgs['QTRN'], msgs['ATSC'])
             return msgs['QTRN'], msgs['ATT']
+
+        def check_applied(qtrn, atsc):
+            '''QTRN has the scale that was asked for. ATSC has the one the rate
+            controller used, and is logged only while a scale is not 1'''
+            low = [m for m in qtrn if m.RPS < 0.9]
+            i = 0
+            for m in low:
+                while i < len(atsc) - 1 and atsc[i].TimeUS < m.TimeUS:
+                    i += 1
+                a = min(atsc[max(i-1, 0):i+1], key=lambda x: abs(x.TimeUS - m.TimeUS), default=None)
+                if a is None or abs(a.TimeUS - m.TimeUS) > 100000:
+                    raise NotAchievedException("gain scale %.2f asked for, the rate controller ran with full gains" % m.RPS)
+                # the gains can move by 0.24 in 0.1 s on their way back up
+                for scale in a.PDScX, a.PDScY, a.IScX, a.IScY:
+                    if abs(scale - m.RPS) > 0.25:
+                        raise NotAchievedException("gain scale %.2f asked for, %.2f used" % (m.RPS, scale))
+                if a.PDScZ != 1 or a.IScZ != 1:
+                    raise NotAchievedException("yaw gains scaled")
+            if len(low) == 0 and min([a.PDScY for a in atsc], default=1) < 0.99:
+                raise NotAchievedException("gains scaled with the fade off")
+            self.progress("%u samples with low gains, all used by the rate controller" % len(low))
 
         def worst_error(att, start_us, end_us):
             return max(max(abs(m.Roll - m.DesRoll), abs(m.Pitch - m.DesPitch))
@@ -2470,9 +2502,15 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("attitude error %.1f deg with the fade, %.1f without" % (on_error, off_error))
 
         self.start_subtest("A pitot stuck high keeps full gains while the lift motors carry the aircraft")
+        # hold the transition while the lift motors are loaded
+        self.set_parameter('Q_TRANS_LIFT', 0.3)
         qtrn, att = fly(0.4, stuck_pitot=True)
-        loaded = [m for m in qtrn if not m.VT and m.Lift > 0.95]
-        self.progress("%u samples with the lift motors loaded, lowest gain %.2f" % (len(loaded), min(m.RPS for m in loaded)))
+        self.set_parameter('Q_TRANS_LIFT', 0)
+        start_us = next(m for m in qtrn if not m.VT).TimeUS
+        loaded = [m for m in qtrn if not m.VT and m.Lift > 0.95 and m.TimeUS - start_us > 2500000]
+        self.progress("%u samples with the lift motors loaded after the first 2.5 s" % len(loaded))
+        if len(loaded) < 5:
+            raise NotAchievedException("the lift motors were not loaded for long enough to test this")
         if min(m.RPS for m in loaded) < 0.99:
             raise NotAchievedException("a stuck pitot turned the gains down in a hover")
 
