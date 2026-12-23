@@ -130,7 +130,7 @@ LiftWeight::Missing LiftWeight::get_sample(LiftWeightModel::Input &in) const
         return Missing::STEADY;
     }
     in.climb_rate = -vel_down;
-    in.load_factor = -plane.ahrs.get_accel().z / GRAVITY_MSS;
+    in.load_factor = load_factor;
 
     float airspeed;
     if (plane.ahrs.using_airspeed_sensor() && plane.ahrs.airspeed_EAS(airspeed) && airspeed > LIFT_WEIGHT_MAX_AIRSPEED) {
@@ -178,6 +178,17 @@ void LiftWeight::update()
     if (options.get() == 0 || !plane.quadplane.available() || plane.quadplane.motors == nullptr) {
         plane.aparm.weight_speed_ratio = 1;
         return;
+    }
+
+    // load factor from the change of the climb rate, 1 s low pass. The lift
+    // motors shake the accelerometers by up to 0.3 g, so a sample of those is
+    // no measure of a steady climb
+    float vel_down;
+    if (plane.ahrs.get_velocity_D(vel_down)) {
+        const float lf = (1 + (last_vel_down - vel_down) / (0.1f * GRAVITY_MSS)) /
+                         MAX(plane.ahrs.cos_roll() * plane.ahrs.cos_pitch(), 0.5f);
+        load_factor += calc_lowpass_alpha_dt(0.1f, 0.16f) * (lf - load_factor);
+        last_vel_down = vel_down;
     }
 
     const bool armed = hal.util->get_soft_armed();

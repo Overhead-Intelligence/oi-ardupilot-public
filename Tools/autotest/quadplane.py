@@ -2527,6 +2527,14 @@ return update()
         self.set_parameters({
             'WGT_K': 20.0 / index,
             'WGT_DECLARED': 16,
+            # the lift motors of a real aircraft shake the accelerometers by
+            # up to 0.3 g (1 sigma)
+            'SIM_VIB_FREQ_X': 23,
+            'SIM_VIB_FREQ_Y': 23,
+            'SIM_VIB_FREQ_Z': 23,
+            'SIM_ACC1_RND': 7,
+            'SIM_ACC2_RND': 7,
+            'SIM_ACC3_RND': 7,
         })
         self.context_clear_collection('STATUSTEXT')
         # flying home cleared it
@@ -2542,6 +2550,11 @@ return update()
         if abs(speed_heavy - 18 * math.sqrt(weight / 14)) > 1.5:
             raise NotAchievedException("airspeed %.1f, expected %.1f" % (speed_heavy, 18 * math.sqrt(weight / 14)))
         self.fly_home_land_and_disarm(timeout=300)
+        self.set_parameters({
+            'SIM_VIB_FREQ_X': 0,
+            'SIM_VIB_FREQ_Y': 0,
+            'SIM_VIB_FREQ_Z': 0,
+        })
 
         self.start_subtest("The right declared weight gives no warning")
         self.set_parameter('WGT_DECLARED', 20)

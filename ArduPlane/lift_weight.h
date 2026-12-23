@@ -58,6 +58,8 @@ private:
     LiftWeightModel model;
     float measured_kg;      // 0 when not measured since arming
     float ground_alt_m;     // relative altitude when last on the ground
+    float load_factor = 1;  // low passed, 1 in steady flight
+    float last_vel_down;    // m/s, at the last update
     bool in_phase;          // the lift motors carry the aircraft
     bool from_ground;       // this phase started with a takeoff
     bool reported;          // the weight of this phase has been sent to the GCS
