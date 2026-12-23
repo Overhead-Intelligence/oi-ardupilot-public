@@ -365,6 +365,10 @@ public:
     // are we using a gps
     bool using_gps() const;
 
+    // true if EK3_AFFINITY bit 0 lets each core use its own GPS
+    // rather than the primary GPS
+    bool gps_affinity_enabled(void) const { return (_affinity & (1U<<0)) != 0; }
+
     // check if configured to use GPS for horizontal position estimation
     bool configuredToUseGPSForPosXY(void) const;
     
