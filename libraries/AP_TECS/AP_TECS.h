@@ -88,6 +88,30 @@ public:
     float get_max_sinkrate(void) const {
         return _maxSinkRate;
     }
+
+    // return minimum sink rate (+ve number down)
+    float get_min_sinkrate(void) const {
+        return _minSinkRate;
+    }
+
+    // drag allowance for turns, see TECS_RLL2THR
+    float get_roll_comp(void) const {
+        return _rollComp;
+    }
+
+    // limits in force: throttle -1 to 1, pitch in radians
+    float get_throttle_max(void) const { return _THRmaxf; }
+    float get_throttle_min(void) const { return _THRminf; }
+    float get_pitch_max_rad(void) const { return _PITCHmaxf; }
+    float get_pitch_min_rad(void) const { return _PITCHminf; }
+
+    // another controller is flying: keep in step with the throttle (-1 to 1)
+    // and pitch in use, to be able to carry on from them
+    void follow(float throttle, float pitch_rad);
+
+    // height above home and climb rate, as used by the controller
+    float get_height(void) const { return _height; }
+    float get_climb_rate(void) const { return _climb_rate; }
     
     // added to let SoaringContoller reset pitch integrator to zero
     void reset_pitch_I(void) {

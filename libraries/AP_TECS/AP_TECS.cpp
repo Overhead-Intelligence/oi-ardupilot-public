@@ -1437,6 +1437,24 @@ void AP_TECS::update_pitch_throttle(int32_t hgt_dem_cm,
 #endif
 }
 
+/*
+  another controller is flying. Set the integrators to give the throttle and
+  pitch that it is using, so that this one can take over without a step. That
+  may have the nose below the limits here, to end a stall: go on from the limit
+  then. Call after each update_pitch_throttle()
+ */
+void AP_TECS::follow(float throttle, float pitch_rad)
+{
+    pitch_rad = constrain_float(pitch_rad, _PITCHminf, _PITCHmaxf);
+    _integTHR_state += throttle - _throttle_dem;
+    _throttle_dem = throttle;
+    _thr_clip_status = clipStatus::NONE;
+
+    _integSEBdot += _integKE + (pitch_rad - _pitch_dem_unc) * _TAS_state * GRAVITY_MSS;
+    _integKE = 0.0f;
+    _pitch_dem_unc = _pitch_dem = _last_pitch_dem = pitch_rad;
+}
+
 // set minimum throttle override, [-1, -1] range
 // if reset_output is true the output slew limiter will also be reset to respect the lower limit
 // its decay is controlled by TECS_THR_ERATE
