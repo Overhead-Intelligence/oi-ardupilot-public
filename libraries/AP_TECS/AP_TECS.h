@@ -115,10 +115,11 @@ public:
         return _hgt_rate_dem;
     }
 
-    // tell TECS that its pitch demand is held down from outside, so that only
-    // throttle can make up height. Lasts for one update
-    void set_pitch_held_down(void) {
-        _pitch_held_down = true;
+    // let the throttle see the height error also when the aircraft has no
+    // speed to spare, up to what takes it to its maximum airspeed. Lasts for
+    // one update
+    void set_full_height_error(void) {
+        _full_height_error = true;
     }
 
     // set path_proportion
@@ -390,8 +391,8 @@ private:
     // Maximum and minimum pitch limits, set externally, typically by the takeoff logic.
     float _PITCHmaxf_ext = 90.0f;
     float _PITCHminf_ext = -90.0f;
-    // the pitch demand is held down from outside, see set_pitch_held_down()
-    bool _pitch_held_down;
+    // the throttle sees more of the height error, see set_full_height_error()
+    bool _full_height_error;
 
     // Maximum and minimum floating point pitch limits
     float _PITCHmaxf;
