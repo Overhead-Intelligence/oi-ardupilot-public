@@ -1174,54 +1174,20 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # most 10, under the pitch, and the pitch demand it limits does not
         # have the trim in it
         trim_errors = []
-        # while the pitch limit is on the nose can't come up, so only throttle
-        # makes up height: TECS must let the throttle see the height error up
-        # to what takes the aircraft to its top speed. With the limit off it
-        # sees no more than the speed the aircraft has over its minimum. All
-        # in kinetic energy, and the top speed is the one TECS uses, K - Emin
-        height_wanted = 0
-        height_hidden = 0
-        height_unwanted = 0
-        height_open = 0
-        limit_on = 0
-        limit_off = 0
-        tec3 = None
         pitch = None
         last = None
         params = {}
         dfreader = self.dfreader_for_current_onboard_log()
         while True:
-            m = dfreader.recv_match(type=["STLP", "PARM", "ATT", "TEC3", "TEC4"])
+            m = dfreader.recv_match(type=["STLP", "PARM", "ATT"])
             if m is None:
                 break
-            if m.get_type() == "TEC3":
-                tec3 = m
-                continue
-            if m.get_type() == "TEC4":
-                # written right after TEC3. At the top speed Emin is 0
-                if tec3 is None or tec3.Emin > -1:
-                    continue
-                over_minimum = max(m.K - 0.5 * params["AIRSPEED_STALL"]**2, 0)
-                to_top_speed = m.K - tec3.Emin - m.Kdem
-                if limit_on >= 5 and to_top_speed > over_minimum + 5:
-                    height_wanted += 1
-                    height_hidden += tec3.Emax < to_top_speed - 1
-                if limit_off >= 10:
-                    height_unwanted += 1
-                    height_open += tec3.Emax > over_minimum + 1
-                continue
             if m.get_type() == "PARM":
                 params[m.Name] = m.Value
                 continue
             if m.get_type() == "ATT":
                 pitch = m.Pitch
                 continue
-            if m.Act & 2:
-                limit_on += 1
-                limit_off = 0
-            else:
-                limit_off += 1
-                limit_on = 0
             if last is not None and m.TimeUS - last.TimeUS < 300000:
                 if m.NPred > m.NAl and m.PC < last.PC and pitch is not None:
                     trim_errors.append(m.PC + min(20 * (m.NPred - m.NAl), 10) - (pitch - params["PTCH_TRIM_DEG"]))
@@ -1245,19 +1211,6 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if abs(trim_error) > 2:
             raise NotAchievedException("the pitch limit is %.1f deg off with PTCH_TRIM_DEG %.1f" %
                                        (trim_error, params["PTCH_TRIM_DEG"]))
-        self.progress("TEC3: throttle blind to the height error in %u of %u samples with the pitch limit on, "
-                      "seeing too much of it in %u of %u with the limit off" %
-                      (height_hidden, height_wanted, height_open, height_unwanted))
-        if height_wanted < 20:
-            raise NotAchievedException("test setup: too few samples with the pitch limit on and speed to gain (%u)" %
-                                       height_wanted)
-        # the limit can come on or go off between two log messages
-        if height_hidden > height_wanted // 10:
-            raise NotAchievedException("the throttle did not see the height error with the pitch limit on (%u of %u samples)" %
-                                       (height_hidden, height_wanted))
-        if height_open > height_unwanted // 10:
-            raise NotAchievedException("the throttle saw too much height error with the pitch limit off (%u of %u samples)" %
-                                       (height_open, height_unwanted))
         too_fast = [r for r in release_rates if r > 20]
         self.progress("STLP: pitch limit above AIRSPEED_MAX coming back in %u samples, %u over 20 deg/s, fastest %.1f" %
                       (len(release_rates), len(too_fast), max(release_rates, default=0)))
@@ -1271,6 +1224,127 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                                        (len(too_fast), max(too_fast)))
 
         self.fly_home_land_and_disarm()
+
+    def StallProtectionLevelOff(self):
+        '''stall protection: enough throttle at the end of a descent, in calm air'''
+        self.set_parameters({
+            "STALL_PREVENTION": 1,
+            "AIRSPEED_CRUISE": 16,
+            "AIRSPEED_MIN": 14,
+            "AIRSPEED_STALL": 13,
+            "PTCH_TRIM_DEG": 5,
+        })
+        self.takeoff(alt=200, alt_max=400)
+        self.change_mode('GUIDED')
+
+        def go_to_height(alt):
+            self.run_cmd(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE,
+                p1=alt,
+                p2=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            )
+
+        # a weak engine: it climbs at full throttle, and not by much. In a
+        # descent TECS winds the throttle down, and after it the power has to
+        # come back before the nose has used up the speed
+        self.context_push()
+        self.set_parameters({
+            "SIM_ENGINE_FAIL": 1 << 2,
+            "SIM_ENGINE_MUL": 0.4,
+        })
+        self.delay_sim_time(20)
+        # without the protection last: nothing of it may be left then
+        for options in (15, 0):
+            self.start_subtest("down and up again, STALL_OPTIONS=%u" % options)
+            self.set_parameter("STALL_OPTIONS", options)
+            for _ in range(3):
+                go_to_height(100)
+                self.wait_altitude(0, 105, relative=True, timeout=120)
+                go_to_height(200)
+                self.delay_sim_time(70)
+        go_to_height(100)
+        self.wait_altitude(0, 105, relative=True, timeout=120)
+        self.context_pop()
+        self.fly_home_land_and_disarm(timeout=300)
+
+        # with the protection on, the throttle must be shown the height error
+        # up to what takes the aircraft to its top speed, and use it. Without
+        # the protection no more than the speed the aircraft has over its
+        # minimum, as before. All in kinetic energy, and the top speed is the
+        # one TECS uses, K - Emin: it comes down while the throttle is at its
+        # limit
+        shown = {0: 0, 15: 0}
+        shown_wrong = {0: 0, 15: 0}
+        used = 0
+        not_used = 0
+        # what it is for: height and speed kept in the climb after a descent
+        most_low = {0: 0, 15: 0}
+        slowest = {0: 99, 15: 99}
+        climbing = False
+        options = None
+        options_us = 0
+        params = {}
+        tec3 = None
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type=["PARM", "ARSP", "TECS", "TEC3", "TEC4"])
+            if m is None:
+                break
+            if m.get_type() == "PARM":
+                params[m.Name] = m.Value
+                if m.Name == "SIM_ENGINE_MUL":
+                    options = None
+                elif m.Name == "STALL_OPTIONS" and abs(params.get("SIM_ENGINE_MUL", 0) - 0.4) < 0.01:
+                    options = int(m.Value)
+                    options_us = m.TimeUS
+                continue
+            if options is None or m.TimeUS - options_us < 2000000:
+                continue
+            if m.get_type() == "ARSP":
+                if m.I == 0 and climbing:
+                    slowest[options] = min(slowest[options], m.Airspeed)
+                continue
+            if m.get_type() == "TECS":
+                climbing = m.dhdem > 0.5
+                most_low[options] = max(most_low[options], m.hdem - m.h)
+                continue
+            if m.get_type() == "TEC3":
+                tec3 = m
+                continue
+            # TEC4 is written right after TEC3. At the top speed Emin is 0
+            if tec3 is None or tec3.Emin > -1:
+                continue
+            over_minimum = max(m.K - 0.5 * params["AIRSPEED_STALL"]**2, 0)
+            to_top_speed = m.K - tec3.Emin - m.Kdem
+            if options == 0:
+                shown[0] += 1
+                shown_wrong[0] += tec3.Emax > over_minimum + 1
+            elif to_top_speed > over_minimum + 5:
+                shown[15] += 1
+                shown_wrong[15] += tec3.Emax < to_top_speed - 1
+                if m.Pdem - m.P > over_minimum + 5:
+                    used += 1
+                    height_part = tec3.TEE - (m.Kdem - m.K)
+                    not_used += height_part < min(m.Pdem - m.P, to_top_speed) - 1
+        for options in shown:
+            self.progress("STALL_OPTIONS=%u: at most %.0f m under its height, slowest climbing %.1f m/s; "
+                          "wrong limit on the height error in %u of %u samples" %
+                          (options, most_low[options], slowest[options], shown_wrong[options], shown[options]))
+        self.progress("height error not used in %u of %u samples" % (not_used, used))
+        if min(shown.values()) < 500 or used < 50:
+            raise NotAchievedException("test setup: too few samples (%s, %u)" % (shown, used))
+        if shown_wrong[0] > 0:
+            raise NotAchievedException("the throttle saw too much height error without the protection (%u of %u samples)" %
+                                       (shown_wrong[0], shown[0]))
+        if shown_wrong[15] > 0:
+            raise NotAchievedException("the throttle did not see the height error with the protection (%u of %u samples)" %
+                                       (shown_wrong[15], shown[15]))
+        if not_used > 0:
+            raise NotAchievedException("the throttle did not use the height error it was shown (%u of %u samples)" %
+                                       (not_used, used))
+        if most_low[15] > most_low[0] + 3:
+            raise NotAchievedException("the protection cost height in calm air (%.0f m under it, %.0f m without)" %
+                                       (most_low[15], most_low[0]))
 
     def DeepStall(self):
         '''Test DeepStall Landing'''
@@ -8685,6 +8759,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.DeepStall,
             self.AcceleratedStallProtection,
             self.StallGustMargin,
+            self.StallProtectionLevelOff,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,
