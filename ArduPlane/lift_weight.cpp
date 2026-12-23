@@ -17,7 +17,7 @@
 const AP_Param::GroupInfo LiftWeight::var_info[] = {
     // @Param: OPTIONS
     // @DisplayName: Weight measurement options
-    // @Description: Measures the weight of a QuadPlane from the speed of its lift motors while it climbs or hovers vertically. This needs ESC telemetry with RPM from every lift motor and a measured outside air temperature, from a DroneCAN barometer or a script. The weight is sent to the ground station, with a warning when it differs from WGT_DECLARED. Raise speeds: AIRSPEED_STALL and the lowest speed TECS flies (AIRSPEED_MIN) go up with the square root of the weight above WGT_REF, using the heavier of the measured and the declared weight. They never go below the parameters.
+    // @Description: Measures the weight of a QuadPlane from the speed of its lift motors while it climbs or hovers vertically. This needs ESC telemetry with RPM from every lift motor and a measured outside air temperature, from a script or, without one, a DroneCAN barometer. A barometer in a warm place makes the aircraft seem light. The weight is sent to the ground station, with a warning when it differs from WGT_DECLARED. Raise speeds: AIRSPEED_STALL and the lowest speed TECS flies (AIRSPEED_MIN) go up with the square root of the weight above WGT_REF, using the heavier of the measured and the declared weight. They never go below the parameters.
     // @Bitmask: 0:Measure the weight, 1:Raise stall and minimum speeds for a heavy aircraft
     // @User: Advanced
     AP_GROUPINFO_FLAGS("OPTIONS", 1, LiftWeight, options, 0, AP_PARAM_FLAG_ENABLE),
