@@ -16,6 +16,9 @@ public:
 
     void convert_pid();
 
+    // limit on the demanded roll rate, degrees/second. 0 for none
+    float get_rate_max(void) const { return gains.rmax_pos; }
+
     /*
       set the in_recovery flag, which is used during a VTOL upset recovery
       this flag only lasts one loop
