@@ -698,7 +698,7 @@ private:
         float allowed_lf = 1.0f;     // available_lf / STALL_LF_MARGIN, with a floor
         float roll_limit_deg = 90;   // dynamic roll limit, rate limited on the way back up
         float pitch_cap_deg = 90;    // pitch demand cap from excess load, 90 = none
-        uint8_t active;              // bit 0 roll limit active, bit 1 pitch cap active
+        uint8_t active;              // bit 0 roll limit active, bit 1 pitch cap active, bit 2 TECS told
     } stall_prot;
 
     // Mission library

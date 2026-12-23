@@ -754,6 +754,30 @@ void AP_TECS::_update_throttle_with_airspeed(void)
     float SPE_err_max = MAX(_SKE_est - 0.5f * _TASmin * _TASmin, 0.0f);
     float SPE_err_min = MIN(_SKE_est - 0.5f * _TASmax * _TASmax, 0.0f);
 
+    if (_full_height_error) {
+        /*
+          the limit above shows the throttle no more height error than the
+          aircraft has speed over its minimum, so it hides the height when
+          throttle is the only thing that helps:
+
+          - slow and low, as at the end of a descent. The throttle has wound
+            down, the nose comes up for the height, and the power comes back
+            too slowly: the airspeed falls until the wing stalls, in calm
+            air. A minimum airspeed still raised by the turn before hides
+            even more;
+
+          - fast and low, while the nose is held down from outside. The
+            speed can't be traded back for height and cancels what is left
+            of the error: 15 m and 70 m low gave the same throttle, and the
+            aircraft went on sinking.
+
+          Let the throttle see as much height error as takes the aircraft to
+          its maximum airspeed. That was the limit here until TECS was
+          rewritten in 2022
+         */
+        SPE_err_max = MAX(SPE_err_max, 0.5f * _TASmax * _TASmax - _SKE_dem);
+    }
+
     if (_flight_stage == AP_FixedWing::FlightStage::VTOL) {
         /*
           when we are in a VTOL state then we ignore potential energy
@@ -1383,6 +1407,7 @@ void AP_TECS::update_pitch_throttle(int32_t hgt_dem_cm,
         _update_throttle_without_airspeed(throttle_nudge, pitch_trim_deg);
         _using_airspeed_for_throttle = false;
     }
+    _full_height_error = false;
 
     // Detect bad descent due to demanded airspeed being too high
     _detect_bad_descent();

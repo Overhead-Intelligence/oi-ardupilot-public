@@ -696,6 +696,11 @@ void Plane::update_load_factor(void)
     stall_prot.commanded_lf = aerodynamic_load_factor;
 
     update_measured_load_factor();
+    if (stall_prot.measured_valid && (stall_option_enabled(0) || stall_option_enabled(2))) {
+        // the raised minimum airspeed and the pitch limit both leave only
+        // throttle to make up height, so it has to see how much is missing
+        TECS_controller.set_full_height_error();
+    }
     if (stall_prot.measured_valid && stall_option_enabled(0)) {
         // an accelerated stall happens at the load the wing carries, not at
         // the load the demanded bank implies: a bank overshoot or a pull-up
@@ -746,6 +751,14 @@ void Plane::update_load_factor(void)
         stall_prot.tecs_vmin = aparm.airspeed_stall * sqrtf(MAX(aerodynamic_load_factor, 0.01f));
     }
 
+    if (!is_positive(aparm.airspeed_stall) && stall_prot.measured_valid && stall_option_enabled(0) && aparm.airspeed_min > 0) {
+        // without AIRSPEED_STALL, TECS scales AIRSPEED_MIN by the load
+        // factor: keep the measured load under AIRSPEED_MAX there too.
+        // The demanded bank's part is as before
+        const float lf_max = sq(float(aparm.airspeed_max.get()) / float(aparm.airspeed_min.get()));
+        stall_prot.tecs_lf = MIN(aerodynamic_load_factor, MAX(lf_max, stall_prot.commanded_lf));
+    }
+
     apply_load_factor_roll_limits();
 }
 
@@ -764,6 +777,15 @@ void Plane::update_measured_load_factor(void)
     const uint32_t now_ms = AP_HAL::millis();
     const float dt = (now_ms - stall_prot.last_update_ms) * 0.001f;
     stall_prot.last_update_ms = now_ms;
+
+    if (now_ms - stall_prot.last_pitch_ms > 500) {
+        // the pitch limit has not run for a while: FBWA, STABILIZE and other
+        // modes that do not take their pitch from TECS, and the VTOL landing
+        // approach, which takes it from TECS directly. Its cap and its
+        // flags mean nothing now, in the log or on the way back
+        stall_prot.pitch_cap_deg = 90;
+        stall_prot.active &= ~6U;
+    }
 
     // specific force along body Z: -1 g in level flight
     const float n_raw = constrain_float(-ahrs.get_accel().z / GRAVITY_MSS, -2.0f, 6.0f);
@@ -847,6 +869,12 @@ float Plane::stall_margin_airspeed(void) const
 // time constant of the pitch cap's release once the load is under the allowed load, s
 #define PITCH_CAP_RELEASE_TC 0.3f
 
+// fastest the pitch cap comes back, deg/s
+#define PITCH_CAP_RELEASE_RATE 15.0f
+
+// no new pitch cap while the allowed load factor is above this
+#define PITCH_CAP_MAX_LF 2.5f
+
 /*
   with STALL_OPTIONS bit 2, stop the pitch demand from rising while the
   measured load (0.2 s ahead while it rises) is above the allowed load. The cap sits below the
@@ -856,7 +884,12 @@ float Plane::stall_margin_airspeed(void) const
 void Plane::apply_load_factor_pitch_limit(void)
 {
     const uint32_t now_ms = AP_HAL::millis();
-    const float dt = constrain_float((now_ms - stall_prot.last_pitch_ms) * 0.001f, 0, 0.5f);
+    float dt = (now_ms - stall_prot.last_pitch_ms) * 0.001f;
+    if (dt > 0.5f) {
+        // not called for a while: a cap left from before means nothing now
+        dt = 0;
+        stall_prot.pitch_cap_deg = 90;
+    }
     stall_prot.last_pitch_ms = now_ms;
     stall_prot.active &= ~6U;
     if (!stall_prot.measured_valid || !stall_option_enabled(2) || !is_positive(aparm.airspeed_stall)) {
@@ -868,15 +901,39 @@ void Plane::apply_load_factor_pitch_limit(void)
     /*
       the cap tightens at once while the load (0.2 s ahead) is over the
       allowed load, and once it is not comes back to the pitch TECS asks for
-      along a smooth curve (time constant PITCH_CAP_RELEASE_TC). Released at
-      once, it switched on and off about twice a second in rough air and the
-      step kept the elevator busy; a slow constant-rate release held the nose
-      down after each gust and lost height
+      along a smooth curve (time constant PITCH_CAP_RELEASE_TC), at no more
+      than PITCH_CAP_RELEASE_RATE. Released at once, it switched on and off
+      about twice a second in rough air and the step kept the elevator busy;
+      released faster, the nose came back up into the next stall while the
+      bank was still overshooting.
+
+      In rough air every gust pushes the cap down at once and it comes back
+      slowly, so the nose sinks and the aircraft speeds up. That ends where
+      the wing could carry PITCH_CAP_MAX_LF, about 1.7 times the stall
+      speed: there is no new cap above it. Without this, a light aircraft in
+      strong turbulence flew from 157 m into the ground in SITL.
+
+      The same holds at AIRSPEED_MAX, which can be the lower of the two
+      speeds (AIRSPEED_STALL 19.5, AIRSPEED_MAX 30: 2.5 g is at 32.3 m/s):
+      there TECS needs the nose up to slow down, and the cap would hold the
+      aircraft above AIRSPEED_MAX.
+
+      A cap still on comes back no faster there either. Let go at once, the
+      nose came up 25 degrees within a second and the wing stalled at 30 to
+      34 m/s.
+
+      The price is height: in rough air the aircraft flies 10 to 30 m low.
+      Only throttle can make that up while the nose is held down, see
+      update_load_factor(). Do not hold the cap up instead: without the
+      speed it gains by going down, the aircraft stalls more often
      */
     const float demand_deg = nav_pitch_cd * 0.01f;
+    const bool fast = stall_prot.allowed_lf > PITCH_CAP_MAX_LF ||
+                      stall_prot.airspeed >= aparm.airspeed_max;
     const float excess = stall_prot.predicted_lf - stall_prot.allowed_lf;
+    const bool overloaded = excess > 0 && !fast;
     float target_deg = 90;
-    if (excess > 0) {
+    if (overloaded) {
         // nav_pitch_cd is relative to PTCH_TRIM_DEG
         target_deg = ahrs.get_pitch_deg() - g.pitch_trim - MIN(20.0f * excess, 10.0f);
     }
@@ -884,14 +941,14 @@ void Plane::apply_load_factor_pitch_limit(void)
         stall_prot.pitch_cap_deg = target_deg;
     } else if (stall_prot.pitch_cap_deg < 90) {
         // come back toward the cap still needed, or once the load is under
-        // the allowed load toward the pitch TECS asks for, along a smooth
-        // curve: most of it within PITCH_CAP_RELEASE_TC, and no step
-        const float goal_deg = excess > 0 ? target_deg : demand_deg;
+        // the allowed load toward the pitch TECS asks for
+        const float goal_deg = overloaded ? target_deg : demand_deg;
         if (goal_deg > stall_prot.pitch_cap_deg) {
-            stall_prot.pitch_cap_deg += (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
+            const float step_deg = (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
+            stall_prot.pitch_cap_deg += MIN(step_deg, PITCH_CAP_RELEASE_RATE * dt);
         }
     }
-    if (excess <= 0 && stall_prot.pitch_cap_deg >= demand_deg - 0.5f) {
+    if (!overloaded && stall_prot.pitch_cap_deg >= demand_deg - 0.5f) {
         // no longer holding the demand down: released
         stall_prot.pitch_cap_deg = 90;
     }
@@ -993,6 +1050,10 @@ void Plane::apply_load_factor_roll_limits(void)
       allowed load. The limit drops at once and recovers at 20 deg/s, so it
       acts only near the stall and does not chatter. It uses the filtered
       load without lead, so a gust does not hold the bank down.
+
+      It needs the pitch limit (bit 2) as well: with only the bank limited
+      TECS goes on raising the nose, the airspeed drops, and the wing
+      carries more load than without any limit.
      */
     const uint32_t now_ms = AP_HAL::millis();
     const float dt = constrain_float((now_ms - stall_prot.last_roll_ms) * 0.001f, 0, 0.5f);
@@ -1005,7 +1066,7 @@ void Plane::apply_load_factor_roll_limits(void)
     const float allowed_floor = enforce_full_roll_limit ? 1.0f : 1.0f / cosf(radians(25));
     stall_prot.allowed_lf = MAX(stall_prot.available_lf / MAX(g2.stall_lf_margin.get(), 1.0f), allowed_floor);
     float dyn_limit_deg = 90;
-    if (stall_prot.measured_valid && stall_option_enabled(1) && is_positive(aparm.airspeed_stall)) {
+    if (stall_prot.measured_valid && stall_option_enabled(1) && stall_option_enabled(2) && is_positive(aparm.airspeed_stall)) {
         const float excess = MAX(stall_prot.measured_lf / MAX(stall_prot.commanded_lf, 1.0f), 1.0f);
         const float ratio = excess / stall_prot.allowed_lf;
         if (ratio >= 1) {

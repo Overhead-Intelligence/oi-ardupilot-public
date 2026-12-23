@@ -730,33 +730,21 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.progress("flying home")
         self.fly_home_land_and_disarm()
 
-    def _accel_stall_sample(self, duration, stall_speed, rc_steps=None, step_period=None):
-        '''sample for duration seconds, optionally stepping the RC inputs
-        through rc_steps every step_period seconds. Returns the mean of the
-        highest tenth of the samples of the load factor over the load
-        available at the airspeed, n / (airspeed / stall_speed)^2, and the
-        peak bank overshoot. The single highest sample is not used: it is
-        one raw accelerometer reading, and varies between identical runs
-        by more than the protection changes it'''
+    def _accel_stall_sample(self, stall_speed, rc_steps, step_period):
+        '''move the sticks through rc_steps, step_period seconds each. Returns
+        the mean of the highest tenth of the samples of the load factor over
+        the load available at the airspeed, n / (airspeed / stall_speed)^2,
+        and the peak bank overshoot. The single highest sample is not used:
+        it is one raw accelerometer reading, and varies between identical
+        runs by more than the protection changes it'''
         ratios = []
         peak_overshoot = 0
         nav_roll = None
         airspeed = None
-        tstart = self.get_sim_time()
-        step = -1
-        while True:
-            now = self.get_sim_time_cached()
-            if now - tstart > duration:
-                break
-            if rc_steps is not None:
-                want = int((now - tstart) / step_period) % len(rc_steps)
-                if want != step:
-                    step = want
-                    self.set_rc_from_map(rc_steps[step], quiet=True)
-            m = self.mav.recv_match(type=['SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD'],
-                                    blocking=True, timeout=1)
-            if m is None:
-                continue
+        first_ms = None
+
+        def sample(mav, m):
+            nonlocal peak_overshoot, nav_roll, airspeed, first_ms
             t = m.get_type()
             if t == 'VFR_HUD':
                 airspeed = m.airspeed
@@ -765,10 +753,28 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 ratios.append(n / (airspeed / stall_speed)**2)
             elif t == 'NAV_CONTROLLER_OUTPUT':
                 nav_roll = m.nav_roll
-            elif t == 'ATTITUDE' and nav_roll is not None and now - tstart > 1:
-                roll = math.degrees(m.roll)
-                if roll * nav_roll > 0:
-                    peak_overshoot = max(peak_overshoot, abs(roll) - abs(nav_roll))
+            elif t == 'ATTITUDE':
+                if first_ms is None:
+                    first_ms = m.time_boot_ms
+                if nav_roll is not None and m.time_boot_ms - first_ms > 1000:
+                    roll = math.degrees(m.roll)
+                    if roll * nav_roll > 0:
+                        peak_overshoot = max(peak_overshoot, abs(roll) - abs(nav_roll))
+
+        # the load peaks about a second after the sticks move. So watch from
+        # before they do, in a hook, as moving them and waiting throws
+        # messages away; and at 5x, as at full speedup the messages can lag
+        # by more than a second on a slow or busy machine
+        self.context_push()
+        self.context_set_speedup(5)
+        self.install_message_hook_context(sample)
+        for rc in rc_steps:
+            tstart = self.get_sim_time()
+            self.set_rc_from_map(rc, quiet=True)
+            while self.get_sim_time(drain_mav=False) - tstart < step_period:
+                pass
+        self.context_pop()
+
         if len(ratios) < 50:
             raise NotAchievedException("too few load samples (%u)" % len(ratios))
         ratios.sort()
@@ -784,25 +790,33 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             "AIRSPEED_CRUISE": 16,
             "AIRSPEED_MIN": 14,
             "AIRSPEED_STALL": stall_speed,
+            # the reversals and the pull read as bumpiness, and the gust
+            # margin then flies the protected pass faster: the load drops
+            # because of the speed, and the limits are hardly used. This
+            # test is for the limits; StallGustMargin tests the margin
+            "STALL_GUST_K": 0,
         })
         for msg in 'SCALED_IMU', 'ATTITUDE', 'NAV_CONTROLLER_OUTPUT', 'VFR_HUD':
             self.set_message_rate_hz(msg, 25)
-        self.takeoff(alt=200)
+        # any height from 200 m will do. A busy machine can miss seconds of
+        # messages, and with them the 30 m takeoff() waits for by default
+        self.takeoff(alt=200, alt_max=400)
         self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
 
         def settle():
-            # level off and hold height between segments
-            self.set_rc_from_map({1: 1500, 2: 1500})
+            # steady level flight at about 17 m/s before each segment: in
+            # FBWB the throttle stick sets the airspeed. For several seconds
+            # after LOITER the nose still swings by 20 degrees and the load
+            # by 2 g, with or without the protection. At mid stick (22 m/s)
+            # the wing can take nearly all these maneuvers ask of it, and
+            # the limits have little to do
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1190})
             self.change_mode('LOITER')
             self.delay_sim_time(20)
             self.change_mode('FBWB')
-            self.delay_sim_time(5)
+            self.delay_sim_time(20)
 
-        results = {}
-        for options in (0, 15):
-            self.set_parameter("STALL_OPTIONS", options)
-
-            self.start_subtest("bank overshoot, STALL_OPTIONS=%u" % options)
+        def bank_reversals():
             settle()
             self.context_push()
             # an underdamped roll loop: each full-stick reversal overshoots
@@ -814,71 +828,272 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 "RLL_RATE_I": 0.8,
                 "RLL_RATE_IMAX": 1,
             })
-            overshoot = self._accel_stall_sample(
-                24, stall_speed,
-                rc_steps=[{1: 1000}, {1: 2000}],
-                step_period=4)
+            ret = self._accel_stall_sample(stall_speed, [{1: 1000}, {1: 2000}] * 3, 4)
             self.context_pop()
+            return ret
+
+        results = {}
+        for options in (0, 15):
+            self.set_parameter("STALL_OPTIONS", options)
+
+            self.start_subtest("bank overshoot, STALL_OPTIONS=%u" % options)
+            overshoot = bank_reversals()
 
             self.start_subtest("pull in a bank, STALL_OPTIONS=%u" % options)
             settle()
             # full right roll, and full up elevator for a climb: TECS pulls
             # more than the 45 degree bank needs
-            self.set_rc_from_map({1: 2000, 2: 1000})
-            pull = self._accel_stall_sample(5, stall_speed)
+            pull = self._accel_stall_sample(stall_speed, [{1: 2000, 2: 1000}], 5)
 
             results[options] = (overshoot, pull)
             self.progress("STALL_OPTIONS=%u: reversals high load/available %.2f, peak overshoot %.0f deg; "
                           "pull high load/available %.2f" %
                           (options, overshoot[0], overshoot[1], pull[0]))
 
+        # FBWA takes its pitch from the stick and does not run the pitch
+        # limit: change to it with the limit on. A large margin keeps it on
+        # in a 45 degree bank until the aircraft has sped up, some 7 seconds.
+        # What is left of the limit must be gone from the log half a second
+        # after the change
+        self.start_subtest("into FBWA with the pitch limit on")
+        settle()
+        self.context_push()
+        self.context_set_speedup(5)
+        self.set_parameters({
+            "STALL_OPTIONS": 4,
+            "STALL_LF_MARGIN": 4,
+        })
+        self.set_rc_from_map({1: 2000})
+        self.delay_sim_time(3)
+        self.change_mode('FBWA')
+        self.set_rc_from_map({1: 1500})
+        self.delay_sim_time(3)
+        self.context_pop()
+
+        # at AIRSPEED_MAX and above TECS needs the nose up to slow down: with
+        # the same large margin the pitch limit must now stay off
+        self.start_subtest("turn faster than AIRSPEED_MAX")
+        settle()
+        self.context_push()
+        self.context_set_speedup(5)
+        self.set_parameters({
+            "STALL_LF_MARGIN": 4,
+            "AIRSPEED_MAX": 15,
+        })
+        self.set_rc_from_map({1: 2000})
+        self.delay_sim_time(3)
+        self.context_pop()
+
+        # a pitot that reads 20% low makes the wing look weaker than it is.
+        # The airspeed used for the limits must be raised toward the EKF's,
+        # by STALL_ASPD_XC and no more. In FBWA, at a steady throttle: TECS
+        # would speed up, and the airspeed used lags the pitot
+        self.start_subtest("pitot reads low")
+        settle()
+        self.context_push()
+        self.context_set_speedup(5)
+        self.change_mode('FBWA')
+        self.set_rc_from_map({3: 1300})
+        self.set_parameters({
+            "STALL_ASPD_XC": 2,
+            "ARSPD_RATIO": self.get_parameter("ARSPD_RATIO") * 0.8**2,
+        })
+        self.delay_sim_time(4)
+        self.context_pop()
+
+        # the roll limit alone makes it worse: the nose goes on rising. So
+        # it must not act without the pitch limit
+        self.start_subtest("bank overshoot, the roll limit without the pitch limit")
+        self.context_push()
+        self.set_parameter("STALL_OPTIONS", 2)
+        bank_reversals()
+        self.context_pop()
+
+        # without AIRSPEED_STALL, its default, only the minimum airspeed
+        # follows the measured load, from AIRSPEED_MIN: a pull must not ask
+        # TECS for more than AIRSPEED_MAX. The log below shows what it asked
+        self.start_subtest("pull in a bank, without AIRSPEED_STALL")
+        self.context_push()
+        self.set_parameters({
+            "AIRSPEED_STALL": 0,
+            "AIRSPEED_MIN": 17,
+            "AIRSPEED_MAX": 20,
+        })
+        settle()
+        self._accel_stall_sample(stall_speed, [{1: 2000, 2: 1000}], 5)
+        self.context_pop()
+
         settle()
         (over0, pull0), (over1, pull1) = results[0], results[15]
         if over0[1] < 5:
             raise NotAchievedException("test setup: no bank overshoot without protection (%.0f deg)" % over0[1])
-        # in the reversals the protection lowers the load by less than two
-        # unprotected passes differ (-0.02 to +0.05), once TECS measures its
-        # speed derivative along the flight path, so only require that it
-        # does not raise it. The pull below must show the reduction
-        if over1[0] > over0[0] + 0.03:
-            raise NotAchievedException("protection raised the load in bank overshoots (%.2f vs %.2f)" %
-                                       (over1[0], over0[0]))
-        if pull1[0] > pull0[0] - 0.1:
-            raise NotAchievedException("protection did not reduce the load in a pull (%.2f vs %.2f)" %
-                                       (pull1[0], pull0[0]))
+        for what, off, on in ("bank overshoots", over0, over1), ("a pull", pull0, pull1):
+            if off[0] < 1.05:
+                raise NotAchievedException("test setup: %s without protection stayed below the stall (%.2f)" %
+                                           (what, off[0]))
+            if on[0] > off[0] - 0.1:
+                raise NotAchievedException("protection did not reduce the load in %s (%.2f vs %.2f)" %
+                                           (what, on[0], off[0]))
 
-        self.fly_home_land_and_disarm()
+        # the last pull ends up to 2 km from home, and the way back can take
+        # a few seconds longer than the default 120
+        self.fly_home_land_and_disarm(timeout=300)
 
-        # the limits themselves, from the log: the roll limit and the pitch
-        # limit must both have acted, and the roll limit must have kept its
-        # 25 degree floor. STLP is only written with STALL_OPTIONS set
+        # the limits themselves, from the log: the measured load must have
+        # raised the minimum airspeed, but not over AIRSPEED_MAX; the roll
+        # limit and the pitch limit must both have acted, but not the roll
+        # limit alone; the roll limit must have kept its 25 degree floor, and
+        # the pitch cap must have come back no faster than 15 deg/s, be gone
+        # in FBWA and stay off above AIRSPEED_MAX; and a pitot that reads low
+        # must have been raised. STLP is only written with STALL_OPTIONS set
         dfreader = self.dfreader_for_current_onboard_log()
+        airspeed_max = self.get_parameter("AIRSPEED_MAX")
         samples = 0
+        speed_raised = 0
         roll_limited = 0
         pitch_limited = 0
         lowest_roll_limit = 90
+        # the pitch cap may come back at 15 deg/s and no faster, while the
+        # allowed load is under 2.5 g and the airspeed under AIRSPEED_MAX
+        release_rates = []
+        last = None
+        # how far the measured load, and the load TECS was given, went over
+        # what AIRSPEED_MAX allows while AIRSPEED_STALL was 0
+        params = {}
+        params_us = 0
+        # was the pitch cap on when FBWA began, and in how many samples after
+        fbwa_us = None
+        fbwa_capped = False
+        fbwa_left = 0
+        # samples above AIRSPEED_MAX that call for the pitch limit, and that
+        # had it
+        fast_wanted = 0
+        fast_acted = 0
+        # the airspeed used over the pitot's, while the pitot read low
+        pitot = None
+        raised = []
+        # samples with the roll limit alone that call for it, and that had it
+        alone_wanted = 0
+        alone_acted = 0
+        measured_over = 0
+        asked_over = 0
         while True:
-            m = dfreader.recv_match(type='STLP')
+            m = dfreader.recv_match(type=['STLP', 'PARM', 'MODE', 'ARSP'])
             if m is None:
                 break
+            if m.get_type() == 'ARSP':
+                if m.I == 0:
+                    pitot = m.Airspeed
+                continue
+            if m.get_type() == 'MODE':
+                fbwa_us = m.TimeUS if m.ModeNum == 5 else None
+                continue
+            if m.get_type() == 'PARM':
+                if m.Name.startswith(("AIRSPEED_", "STALL_")):
+                    params[m.Name] = m.Value
+                    params_us = m.TimeUS
+                continue
             if not m.V:
+                last = None
+                continue
+            if params["AIRSPEED_STALL"] == 0:
+                last = None
+                if m.TimeUS - params_us < 1000000:
+                    # may still hold the load factor from before the change
+                    continue
+                most = max((params["AIRSPEED_MAX"] / params["AIRSPEED_MIN"])**2, m.NCmd)
+                measured_over = max(measured_over, m.NSus - most)
+                asked_over = max(asked_over, m.NTecs - most)
+                continue
+            if params["AIRSPEED_MAX"] == 15:
+                last = None
+                if m.As > 15.5 and m.NPred > m.NAl:
+                    fast_wanted += 1
+                    fast_acted += m.Act & 2 > 0
+                continue
+            if params["STALL_ASPD_XC"] == 2:
+                last = None
+                if m.TimeUS - params_us > 1500000:
+                    raised.append(m.As - pitot)
+                continue
+            if params["STALL_OPTIONS"] == 2:
+                last = None
+                if m.TimeUS - params_us > 1000000:
+                    alone_wanted += m.NMeas > m.NAl * max(m.NCmd, 1)
+                    alone_acted += m.Act & 1
+                continue
+            if params["STALL_OPTIONS"] == 4:
+                last = None
+                if fbwa_us is None:
+                    fbwa_capped = m.PC < 90
+                elif m.TimeUS - fbwa_us > 700000:
+                    fbwa_left += m.PC < 90 or m.Act & 6 > 0
                 continue
             samples += 1
+            if m.NTecs > m.NCmd + 0.1:
+                speed_raised += 1
             if m.Act & 1:
                 roll_limited += 1
             if m.Act & 2:
                 pitch_limited += 1
             lowest_roll_limit = min(lowest_roll_limit, m.RL)
-        self.progress("STLP: %u samples, roll limit active in %u, pitch limit in %u, lowest roll limit %.1f deg" %
-                      (samples, roll_limited, pitch_limited, lowest_roll_limit))
+            slow = m.PC < 90 and m.NAl < 2.4 and m.As < airspeed_max - 0.5
+            if slow and last is not None:
+                dt = (m.TimeUS - last.TimeUS) * 1.0e-6
+                if 0 < dt < 0.2 and m.PC > last.PC:
+                    release_rates.append((m.PC - last.PC) / dt)
+            last = m if slow else None
+        self.progress("STLP: %u samples, minimum airspeed raised in %u, roll limit active in %u, pitch limit in %u, "
+                      "lowest roll limit %.1f deg" %
+                      (samples, speed_raised, roll_limited, pitch_limited, lowest_roll_limit))
+        release_rates.sort()
+        too_fast = len([r for r in release_rates if r > 20])
+        self.progress("STLP: pitch cap rising in %u samples, fastest %.1f deg/s, %u faster than 20 deg/s" %
+                      (len(release_rates), release_rates[-1] if release_rates else 0, too_fast))
+        self.progress("STLP: without AIRSPEED_STALL, load %.2f over what AIRSPEED_MAX allows, TECS given %.2f over" %
+                      (measured_over, asked_over))
+        self.progress("STLP: pitch cap on when FBWA began: %s, and in %u samples after" % (fbwa_capped, fbwa_left))
+        self.progress("STLP: pitch limit above AIRSPEED_MAX wanted in %u samples, active in %u" %
+                      (fast_wanted, fast_acted))
+        mean_raised = sum(raised) / max(len(raised), 1)
+        self.progress("STLP: airspeed %.2f m/s over a pitot that reads low (%u samples)" % (mean_raised, len(raised)))
+        self.progress("STLP: roll limit without the pitch limit wanted in %u samples, active in %u" %
+                      (alone_wanted, alone_acted))
         if samples == 0:
             raise NotAchievedException("no STLP log messages with the measured load in use")
+        if speed_raised == 0:
+            raise NotAchievedException("the measured load never raised the minimum airspeed")
         if roll_limited == 0:
             raise NotAchievedException("dynamic roll limit never acted")
         if pitch_limited == 0:
             raise NotAchievedException("pitch limit never acted")
         if lowest_roll_limit < 24.9:
             raise NotAchievedException("dynamic roll limit went below its 25 degree floor (%.1f)" % lowest_roll_limit)
+        if len(release_rates) < 20:
+            raise NotAchievedException("too few samples of the pitch cap coming back (%u)" % len(release_rates))
+        if too_fast > len(release_rates) // 20:
+            raise NotAchievedException("pitch cap came back too fast (%u of %u samples over 20 deg/s, fastest %.1f)" %
+                                       (too_fast, len(release_rates), release_rates[-1]))
+        if not fbwa_capped:
+            raise NotAchievedException("test setup: the pitch limit was not on when FBWA began")
+        if fbwa_left > 0:
+            raise NotAchievedException("the pitch cap stayed on in FBWA, where the limit does not run (%u samples)" %
+                                       fbwa_left)
+        if fast_wanted == 0:
+            raise NotAchievedException("test setup: nothing called for the pitch limit above AIRSPEED_MAX")
+        if fast_acted > 0:
+            raise NotAchievedException("the pitch limit acted above AIRSPEED_MAX (%u samples)" % fast_acted)
+        if abs(mean_raised - 2) > 0.5:
+            raise NotAchievedException("a pitot that reads low was raised by %.2f m/s, not by STALL_ASPD_XC" % mean_raised)
+        if alone_wanted == 0:
+            raise NotAchievedException("test setup: nothing called for the roll limit without the pitch limit")
+        if alone_acted > 0:
+            raise NotAchievedException("the roll limit acted without the pitch limit (%u samples)" % alone_acted)
+        if measured_over < 0.1:
+            raise NotAchievedException("test setup: without AIRSPEED_STALL the load stayed under what AIRSPEED_MAX allows")
+        if asked_over > 0.01:
+            raise NotAchievedException("without AIRSPEED_STALL, TECS was given %.2f more load than AIRSPEED_MAX allows" %
+                                       asked_over)
 
     def _mean_airspeed(self, duration):
         '''mean VFR_HUD airspeed over duration seconds of sim time'''
@@ -905,14 +1120,20 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             "AIRSPEED_STALL": 13,
             # the climb-out pulls count as bumpiness: start each segment clean
             "STALL_GUST_K": 0,
+            # trimmed for cruise: the pitch limit is relative to this trim
+            "PTCH_TRIM_DEG": 5,
         })
         self.set_message_rate_hz('VFR_HUD', 10)
-        self.takeoff(alt=150)
+        # see AcceleratedStallProtection
+        self.takeoff(alt=150, alt_max=350)
         self.change_mode('LOITER')
         self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
         self.delay_sim_time(20)
 
         results = {}
+        # in rough air without the gust margin the aircraft flies at about
+        # this speed
+        slow_max = 18
         for turbulence in (0, 2):
             self.set_parameter("SIM_WIND_TURB", turbulence)
             for gust_k in (0, 3):
@@ -923,6 +1144,14 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 results[(turbulence, gust_k)] = self._mean_airspeed(30)
                 self.progress("SIM_WIND_TURB=%u STALL_GUST_K=%u: mean airspeed %.1f m/s" %
                               (turbulence, gust_k, results[(turbulence, gust_k)]))
+                if turbulence > 0 and gust_k == 0:
+                    # as the top speed it is passed again and again with the
+                    # pitch limit on
+                    self.start_subtest("SIM_WIND_TURB=%u AIRSPEED_MAX=%u" % (turbulence, slow_max))
+                    self.context_push()
+                    self.set_parameter("AIRSPEED_MAX", slow_max)
+                    self.delay_sim_time(120)
+                    self.context_pop()
         self.set_parameter("SIM_WIND_TURB", 0)
 
         calm = results[(0, 3)] - results[(0, 0)]
@@ -932,8 +1161,209 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if rough < 1.0:
             raise NotAchievedException("gust margin did not raise the speed in rough air (%.1f m/s)" % rough)
 
-        self.assert_current_onboard_log_contains_message("STLP")
+        # where the wing can carry more than 2.5 g the pitch limit must not
+        # tighten. Without that it is on all the time in rough air and can
+        # fly the aircraft into the ground
+        wanted = 0
+        tightened = 0
+        # the same goes for AIRSPEED_MAX. A limit that is still on when the
+        # aircraft passes that speed must come back at 15 deg/s and no faster:
+        # let go at once, the nose comes up into a stall
+        release_rates = []
+        # a limit that tightens goes to 20 degrees per g of excess load, at
+        # most 10, under the pitch, and the pitch demand it limits does not
+        # have the trim in it
+        trim_errors = []
+        pitch = None
+        last = None
+        params = {}
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type=["STLP", "PARM", "ATT"])
+            if m is None:
+                break
+            if m.get_type() == "PARM":
+                params[m.Name] = m.Value
+                continue
+            if m.get_type() == "ATT":
+                pitch = m.Pitch
+                continue
+            if last is not None and m.TimeUS - last.TimeUS < 300000:
+                if m.NPred > m.NAl and m.PC < last.PC and pitch is not None:
+                    trim_errors.append(m.PC + min(20 * (m.NPred - m.NAl), 10) - (pitch - params["PTCH_TRIM_DEG"]))
+                if min(m.NAl, last.NAl) > 2.6:
+                    wanted += m.NPred > m.NAl
+                    tightened += m.PC < last.PC - 0.01
+                if min(m.As, last.As) > params["AIRSPEED_MAX"] and last.PC < m.PC < 90:
+                    release_rates.append((m.PC - last.PC) / (m.TimeUS - last.TimeUS) * 1.0e6)
+            last = m
+        self.progress("STLP: pitch limit above 2.5 g wanted in %u samples, tightened in %u" % (wanted, tightened))
+        if wanted == 0:
+            raise NotAchievedException("test setup: nothing called for the pitch limit above 2.5 g")
+        if tightened > 0:
+            raise NotAchievedException("the pitch limit acted above 2.5 g (%u samples)" % tightened)
+        trim_errors.sort()
+        if len(trim_errors) < 20:
+            raise NotAchievedException("test setup: the pitch limit tightened in too few samples (%u)" % len(trim_errors))
+        trim_error = trim_errors[len(trim_errors) // 2]
+        self.progress("STLP: pitch limit %.1f deg from the pitch less the trim, median of %u samples" %
+                      (trim_error, len(trim_errors)))
+        if abs(trim_error) > 2:
+            raise NotAchievedException("the pitch limit is %.1f deg off with PTCH_TRIM_DEG %.1f" %
+                                       (trim_error, params["PTCH_TRIM_DEG"]))
+        too_fast = [r for r in release_rates if r > 20]
+        self.progress("STLP: pitch limit above AIRSPEED_MAX coming back in %u samples, %u over 20 deg/s, fastest %.1f" %
+                      (len(release_rates), len(too_fast), max(release_rates, default=0)))
+        if len(release_rates) < 20:
+            raise NotAchievedException("test setup: too few samples of the pitch limit coming back above AIRSPEED_MAX (%u)" %
+                                       len(release_rates))
+        # one can be a limit that went off and came on again between two log
+        # messages
+        if len(too_fast) > 1:
+            raise NotAchievedException("the pitch limit let go too fast above AIRSPEED_MAX (%u samples, up to %.1f deg/s)" %
+                                       (len(too_fast), max(too_fast)))
+
         self.fly_home_land_and_disarm()
+
+    def StallProtectionLevelOff(self):
+        '''stall protection: enough throttle at the end of a descent, in calm air'''
+        self.set_parameters({
+            "STALL_PREVENTION": 1,
+            "AIRSPEED_CRUISE": 16,
+            "AIRSPEED_MIN": 14,
+            "AIRSPEED_STALL": 13,
+            "PTCH_TRIM_DEG": 5,
+        })
+        self.takeoff(alt=200, alt_max=400)
+        self.change_mode('GUIDED')
+
+        def go_to_height(alt):
+            self.run_cmd(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE,
+                p1=alt,
+                p2=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            )
+
+        # a weak engine: it climbs at full throttle, and not by much. In a
+        # descent TECS winds the throttle down, and after it the power has to
+        # come back before the nose has used up the speed
+        self.context_push()
+        self.set_parameters({
+            "SIM_ENGINE_FAIL": 1 << 2,
+            "SIM_ENGINE_MUL": 0.4,
+        })
+        self.delay_sim_time(20)
+        # without the protection last: nothing of it may be left then
+        for options in (15, 0):
+            self.start_subtest("down and up again, STALL_OPTIONS=%u" % options)
+            self.set_parameter("STALL_OPTIONS", options)
+            for _ in range(3):
+                go_to_height(100)
+                self.wait_altitude(0, 105, relative=True, timeout=120)
+                go_to_height(200)
+                self.delay_sim_time(70)
+        go_to_height(100)
+        self.wait_altitude(0, 105, relative=True, timeout=120)
+        self.context_pop()
+        self.fly_home_land_and_disarm(timeout=300)
+
+        # with the protection on, the throttle must be shown the height error
+        # up to what takes the aircraft to its top speed, and use it. Without
+        # the protection no more than the speed the aircraft has over its
+        # minimum, as before. All in kinetic energy, and the top speed is the
+        # one TECS uses, K - Emin: it comes down while the throttle is at its
+        # limit
+        shown = {0: 0, 15: 0}
+        shown_wrong = {0: 0, 15: 0}
+        used = 0
+        not_used = 0
+        # the same from the throttle itself, not from the error that is logged
+        asked = 0
+        too_little = 0
+        # what it is for: height and speed kept in the climb after a descent
+        most_low = {0: 0, 15: 0}
+        slowest = {0: 99, 15: 99}
+        climbing = False
+        options = None
+        options_us = 0
+        params = {}
+        tec3 = None
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type=["PARM", "ARSP", "TECS", "TEC3", "TEC4"])
+            if m is None:
+                break
+            if m.get_type() == "PARM":
+                params[m.Name] = m.Value
+                if m.Name == "SIM_ENGINE_MUL":
+                    options = None
+                elif m.Name == "STALL_OPTIONS" and abs(params.get("SIM_ENGINE_MUL", 0) - 0.4) < 0.01:
+                    options = int(m.Value)
+                    options_us = m.TimeUS
+                continue
+            if options is None or m.TimeUS - options_us < 2000000:
+                continue
+            if m.get_type() == "ARSP":
+                if m.I == 0 and climbing:
+                    slowest[options] = min(slowest[options], m.Airspeed)
+                continue
+            if m.get_type() == "TECS":
+                climbing = m.dhdem > 0.5
+                most_low[options] = max(most_low[options], m.hdem - m.h)
+                continue
+            if m.get_type() == "TEC3":
+                tec3 = m
+                continue
+            # TEC4 is written right after TEC3. At the top speed Emin is 0
+            if tec3 is None or tec3.Emin > -1:
+                continue
+            over_minimum = max(m.K - 0.5 * params["AIRSPEED_STALL"]**2, 0)
+            to_top_speed = m.K - tec3.Emin - m.Kdem
+            if options == 0:
+                shown[0] += 1
+                shown_wrong[0] += tec3.Emax > over_minimum + 1
+            elif to_top_speed > over_minimum + 5:
+                shown[15] += 1
+                shown_wrong[15] += tec3.Emax < to_top_speed - 1
+                if m.Pdem - m.P > over_minimum + 5:
+                    used += 1
+                    height_part = tec3.TEE - (m.Kdem - m.K)
+                    not_used += height_part < min(m.Pdem - m.P, to_top_speed) - 1
+                    # Imax is what the throttle demand before the integrator
+                    # leaves up to 10% over THR_MAX, held to half the range:
+                    # it tells how much throttle the error really gave. TECS
+                    # may take the climb rate down, which only gives more
+                    energy = tec3.TEE + tec3.TEDE * params["TECS_THR_DAMP"]
+                    if energy > 0:
+                        thr_max = params["THR_MAX"] * 0.01
+                        thr_range = thr_max - max(params["THR_MIN"], 0) * 0.01
+                        rate_range = (params["TECS_CLMB_MAX"] + params["TECS_SINK_MIN"]) * 9.80665
+                        wanted = tec3.FFT + energy * thr_range / (params["TECS_TIME_CONST"] * rate_range)
+                        asked += 1
+                        too_little += thr_max + 0.1 - tec3.Imax < min(wanted, thr_max + 0.1 + 0.5 * thr_range) - 0.02
+        for options in shown:
+            self.progress("STALL_OPTIONS=%u: at most %.0f m under its height, slowest climbing %.1f m/s; "
+                          "wrong limit on the height error in %u of %u samples" %
+                          (options, most_low[options], slowest[options], shown_wrong[options], shown[options]))
+        self.progress("height error not used in %u of %u samples, too little throttle for it in %u of %u" %
+                      (not_used, used, too_little, asked))
+        if min(shown.values()) < 500 or used < 50 or asked < 50:
+            raise NotAchievedException("test setup: too few samples (%s, %u, %u)" % (shown, used, asked))
+        if shown_wrong[0] > 0:
+            raise NotAchievedException("the throttle saw too much height error without the protection (%u of %u samples)" %
+                                       (shown_wrong[0], shown[0]))
+        if shown_wrong[15] > 0:
+            raise NotAchievedException("the throttle did not see the height error with the protection (%u of %u samples)" %
+                                       (shown_wrong[15], shown[15]))
+        if not_used > 0:
+            raise NotAchievedException("the throttle did not use the height error it was shown (%u of %u samples)" %
+                                       (not_used, used))
+        if too_little > 0:
+            raise NotAchievedException("the throttle is too low for the height error in the log (%u of %u samples)" %
+                                       (too_little, asked))
+        if most_low[15] > most_low[0] + 3:
+            raise NotAchievedException("the protection cost height in calm air (%.0f m under it, %.0f m without)" %
+                                       (most_low[15], most_low[0]))
 
     def DeepStall(self):
         '''Test DeepStall Landing'''
@@ -3223,6 +3653,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
     def fly_external_AHRS(self, sim, eahrs_type):
         """Fly with external AHRS"""
+        # The external AHRS drivers parse their serial stream on a
+        # real-time thread.  At the default plane speedup (100x) that
+        # thread cannot keep the simulated GPS within its health window,
+        # and the aircraft never becomes ready to arm.  Upstream uses 20x,
+        # which is still too fast for the VectorNav on some machines
+        self.context_set_speedup(5)
         self.customise_SITL_commandline(["--serial4=sim:%s" % sim])
 
         self.set_parameters({
@@ -4920,7 +5356,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.set_rc(1, 1500)
         self.set_rc(2, 1500)
 
-        self.change_mode('FBWA')
+        # the tune ends more than 1000m up, and at TECS_SINK_MAX the way home
+        # is only just long enough to lose that. Go home in RTL, which circles
+        # until it is down, or some runs start the landing far too high and
+        # glide on past the landing point
+        self.change_mode('RTL')
+        self.wait_altitude(90, 110, relative=True, timeout=tdelta+240)
         self.fly_home_land_and_disarm(timeout=tdelta+240)
 
     def AutotuneFiltering(self):
@@ -8337,6 +8778,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.DeepStall,
             self.AcceleratedStallProtection,
             self.StallGustMargin,
+            self.StallProtectionLevelOff,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,

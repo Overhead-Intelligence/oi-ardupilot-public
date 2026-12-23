@@ -115,6 +115,13 @@ public:
         return _hgt_rate_dem;
     }
 
+    // let the throttle see the height error also when the aircraft has no
+    // speed to spare, up to what takes it to its maximum airspeed. Lasts for
+    // one update
+    void set_full_height_error(void) {
+        _full_height_error = true;
+    }
+
     // set path_proportion
     void set_path_proportion(float path_proportion) {
         _path_proportion = constrain_float(path_proportion, 0.0f, 1.0f);
@@ -384,6 +391,8 @@ private:
     // Maximum and minimum pitch limits, set externally, typically by the takeoff logic.
     float _PITCHmaxf_ext = 90.0f;
     float _PITCHminf_ext = -90.0f;
+    // the throttle sees more of the height error, see set_full_height_error()
+    bool _full_height_error;
 
     // Maximum and minimum floating point pitch limits
     float _PITCHmaxf;
