@@ -371,6 +371,10 @@ public:
         k_param_mode_autoland,
         k_param__gcs,
 
+        // OI additions, clear of the numbers upstream will use next. Script
+        // tables start at 300
+        k_param_path_controller = 291,
+
     };
 
     AP_Int16 format_version;

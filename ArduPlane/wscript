@@ -11,6 +11,7 @@ def build(bld):
             'AP_Avoidance',
             'AP_Camera',
             'AP_L1_Control',
+            'AP_PathControl',
             'AP_Navigation',
             'AP_TECS',
             'AP_InertialNav',

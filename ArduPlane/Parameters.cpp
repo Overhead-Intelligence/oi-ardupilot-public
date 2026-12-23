@@ -867,6 +867,12 @@ const AP_Param::Info Plane::var_info[] = {
     // @Path: ../libraries/AP_L1_Control/AP_L1_Control.cpp
     GOBJECT(L1_controller,         "NAVL1_",   AP_L1_Control),
 
+#if AP_PATHCONTROL_ENABLED
+    // @Group: PATH_
+    // @Path: ../libraries/AP_PathControl/AP_PathControl.cpp
+    GOBJECT(path_controller,       "PATH_",    AP_PathControl),
+#endif
+
     // @Group: TECS_
     // @Path: ../libraries/AP_TECS/AP_TECS.cpp
     GOBJECT(TECS_controller,         "TECS_",   AP_TECS),

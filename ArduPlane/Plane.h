@@ -62,6 +62,7 @@
 
 #include <AP_Vehicle/AP_Vehicle.h>
 #include <AP_TECS/AP_TECS.h>
+#include <AP_PathControl/AP_PathControl.h>
 #include <AP_NavEKF2/AP_NavEKF2.h>
 #include <AP_NavEKF3/AP_NavEKF3.h>
 #include <AP_Mission/AP_Mission.h>     // Mission command library
@@ -244,6 +245,34 @@ private:
 
     AP_TECS TECS_controller{ahrs, aparm, landing, MASK_LOG_TECS};
     AP_L1_Control L1_controller{ahrs, &TECS_controller};
+#if AP_PATHCONTROL_ENABLED
+    AP_PathControl path_controller{ahrs, L1_controller};
+
+    // the height path over terrain
+    struct {
+        AP_HeightPath path;
+        float wanted[AP_HeightPath::max_points];    // m above home
+        float spacing;              // m between points
+        float distance;             // m from the first point to the aircraft
+        float speed;                // ground speed the path is planned with, m/s
+        float climb_needed;         // climb rate that clears the ground ahead, m/s
+        uint32_t full_climb_ms;     // last time that was more than TECS_CLMB_MAX
+        uint32_t planned_ms;        // 0 for no plan
+        uint32_t moved_ms;          // when distance was last brought up to date
+        float rng_offset;           // m to raise the path by, from the rangefinder
+        uint32_t rng_ms;            // last time that was updated
+        uint32_t rng_good_ms;       // last good reading
+    } height_path;
+    struct PathTrack {
+        Vector2f leg, next_leg;     // directions, north and east
+        Vector2f to_line;           // from the aircraft to the line of this leg, m
+        float leg_left;             // m to the next waypoint
+        float next_length;          // m, 0 if there is no next leg
+        Vector2f last_leg;          // the leg after that, as the one between two survey lines is short
+        float last_length;          // m, 0 if there is none
+        float height[4];            // above terrain: now, and at the next three waypoints, m
+    };
+#endif
 
     // Attitude to servo controllers
     AP_RollController rollController{aparm};
@@ -270,7 +299,12 @@ private:
     GCS_Plane &gcs() { return _gcs; }
 
     // selected navigation controller
+#if AP_PATHCONTROL_ENABLED
+    // passes on to L1 what it isn't set to do
+    AP_Navigation *nav_controller = &path_controller;
+#else
     AP_Navigation *nav_controller = &L1_controller;
+#endif
 
     // Camera
 #if AP_CAMERA_ENABLED
@@ -1115,6 +1149,14 @@ private:
                              uint32_t &log_bit) override;
     void ahrs_update();
     void update_speed_height(void);
+#if AP_PATHCONTROL_ENABLED
+    // height_path.cpp
+    void height_path_plan();
+    bool height_path_allowed();
+    bool height_path_get_track(PathTrack &track);
+    void height_path_rangefinder();
+    void height_path_demand();
+#endif
     void update_GPS_50Hz(void);
     void update_GPS_10Hz(void);
     void update_compass(void);
