@@ -4,7 +4,7 @@ on:
     - cron: '0 0 * * 6'  # every saturday at midnight
   workflow_dispatch:
   push:
-    branches: ['**']  # excludes tag pushes
+    branches: [main, development, master, 'v[0-9]+.[0-9]+']  # excludes tag pushes
     paths:
       - '.github/workflows/test_environment.yml'
       - 'Tools/environment_install/**'

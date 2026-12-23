@@ -2,7 +2,7 @@ name: test scripting
 
 on:
   push:
-    branches: ['**']  # excludes tag pushes
+    branches: [main, development, master, 'v[0-9]+.[0-9]+']  # excludes tag pushes
     paths: # only run for scripting changes
       - 'libraries/AP_Scripting/tests/docs_check.py'
       - 'libraries/AP_Scripting/generator/**'
