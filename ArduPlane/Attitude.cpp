@@ -893,6 +893,9 @@ float Plane::stall_margin_airspeed(void) const
   went on porpoising against the cap in calm air. This only holds the cap
   up: the pitch demand stays what TECS asks for, or less.
 
+  The price is speed. The aircraft trades less height for it, so in rough
+  air it stalls briefly more often.
+
   Not while the bank overshoots its demand. There the wing does carry too
   much, giving up height is what unloads it, and a stall costs far more
   height than the dip
