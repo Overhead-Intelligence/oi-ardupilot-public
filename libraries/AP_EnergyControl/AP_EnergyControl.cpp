@@ -21,6 +21,9 @@
 #include <AP_Logger/AP_Logger.h>
 #include <GCS_MAVLink/GCS.h>
 
+// C++11 needs this where the value is taken by reference, as in MIN()
+constexpr float AP_EnergyControl::throttle_quick_tc;
+
 const AP_Param::GroupInfo AP_EnergyControl::var_info[] = {
 
     // @Param: ENABLE

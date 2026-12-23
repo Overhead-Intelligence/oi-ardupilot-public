@@ -17,6 +17,9 @@
 
 #if AP_ENERGYCONTROL_ENABLED
 
+// C++11 needs this where the value is taken by reference, as in MIN()
+const uint8_t AP_HeightPath::max_points;
+
 // weighted mean over a triangular window. Has no lag, as it looks both ways
 void AP_HeightPath::smooth(const float *in, float *out, float half_width) const
 {
