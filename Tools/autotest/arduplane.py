@@ -1174,20 +1174,54 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         # most 10, under the pitch, and the pitch demand it limits does not
         # have the trim in it
         trim_errors = []
+        # while the pitch limit is on the nose can't come up, so only throttle
+        # makes up height: TECS must let the throttle see the height error up
+        # to what takes the aircraft to its top speed. With the limit off it
+        # sees no more than the speed the aircraft has over its minimum. All
+        # in kinetic energy, and the top speed is the one TECS uses, K - Emin
+        height_wanted = 0
+        height_hidden = 0
+        height_unwanted = 0
+        height_open = 0
+        limit_on = 0
+        limit_off = 0
+        tec3 = None
         pitch = None
         last = None
         params = {}
         dfreader = self.dfreader_for_current_onboard_log()
         while True:
-            m = dfreader.recv_match(type=["STLP", "PARM", "ATT"])
+            m = dfreader.recv_match(type=["STLP", "PARM", "ATT", "TEC3", "TEC4"])
             if m is None:
                 break
+            if m.get_type() == "TEC3":
+                tec3 = m
+                continue
+            if m.get_type() == "TEC4":
+                # written right after TEC3. At the top speed Emin is 0
+                if tec3 is None or tec3.Emin > -1:
+                    continue
+                over_minimum = max(m.K - 0.5 * params["AIRSPEED_STALL"]**2, 0)
+                to_top_speed = m.K - tec3.Emin - m.Kdem
+                if limit_on >= 5 and to_top_speed > over_minimum + 5:
+                    height_wanted += 1
+                    height_hidden += tec3.Emax < to_top_speed - 1
+                if limit_off >= 10:
+                    height_unwanted += 1
+                    height_open += tec3.Emax > over_minimum + 1
+                continue
             if m.get_type() == "PARM":
                 params[m.Name] = m.Value
                 continue
             if m.get_type() == "ATT":
                 pitch = m.Pitch
                 continue
+            if m.Act & 2:
+                limit_on += 1
+                limit_off = 0
+            else:
+                limit_off += 1
+                limit_on = 0
             if last is not None and m.TimeUS - last.TimeUS < 300000:
                 if m.NPred > m.NAl and m.PC < last.PC and pitch is not None:
                     trim_errors.append(m.PC + min(20 * (m.NPred - m.NAl), 10) - (pitch - params["PTCH_TRIM_DEG"]))
@@ -1211,6 +1245,19 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         if abs(trim_error) > 2:
             raise NotAchievedException("the pitch limit is %.1f deg off with PTCH_TRIM_DEG %.1f" %
                                        (trim_error, params["PTCH_TRIM_DEG"]))
+        self.progress("TEC3: throttle blind to the height error in %u of %u samples with the pitch limit on, "
+                      "seeing too much of it in %u of %u with the limit off" %
+                      (height_hidden, height_wanted, height_open, height_unwanted))
+        if height_wanted < 20:
+            raise NotAchievedException("test setup: too few samples with the pitch limit on and speed to gain (%u)" %
+                                       height_wanted)
+        # the limit can come on or go off between two log messages
+        if height_hidden > height_wanted // 10:
+            raise NotAchievedException("the throttle did not see the height error with the pitch limit on (%u of %u samples)" %
+                                       (height_hidden, height_wanted))
+        if height_open > height_unwanted // 10:
+            raise NotAchievedException("the throttle saw too much height error with the pitch limit off (%u of %u samples)" %
+                                       (height_open, height_unwanted))
         too_fast = [r for r in release_rates if r > 20]
         self.progress("STLP: pitch limit above AIRSPEED_MAX coming back in %u samples, %u over 20 deg/s, fastest %.1f" %
                       (len(release_rates), len(too_fast), max(release_rates, default=0)))

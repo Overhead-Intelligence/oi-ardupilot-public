@@ -754,6 +754,19 @@ void AP_TECS::_update_throttle_with_airspeed(void)
     float SPE_err_max = MAX(_SKE_est - 0.5f * _TASmin * _TASmin, 0.0f);
     float SPE_err_min = MIN(_SKE_est - 0.5f * _TASmax * _TASmax, 0.0f);
 
+    if (_pitch_held_down) {
+        /*
+          the nose is held down from outside, so the aircraft gets low and
+          fast and can't trade the speed back for height. The limit above
+          shows the throttle no more height error than the aircraft has
+          speed over its minimum, and the excess speed cancels that: 15 m
+          and 70 m low gave the same throttle, and the aircraft went on
+          sinking. Let the throttle see as much height error as takes the
+          aircraft to its maximum airspeed
+         */
+        SPE_err_max = MAX(SPE_err_max, 0.5f * _TASmax * _TASmax - _SKE_dem);
+    }
+
     if (_flight_stage == AP_FixedWing::FlightStage::VTOL) {
         /*
           when we are in a VTOL state then we ignore potential energy
@@ -1383,6 +1396,7 @@ void AP_TECS::update_pitch_throttle(int32_t hgt_dem_cm,
         _update_throttle_without_airspeed(throttle_nudge, pitch_trim_deg);
         _using_airspeed_for_throttle = false;
     }
+    _pitch_held_down = false;
 
     // Detect bad descent due to demanded airspeed being too high
     _detect_bad_descent();

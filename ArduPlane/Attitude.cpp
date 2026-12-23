@@ -918,8 +918,9 @@ void Plane::apply_load_factor_pitch_limit(void)
       34 m/s.
 
       The price is height: in rough air the aircraft flies 10 to 30 m low.
-      Do not hold the cap up to save it: without the speed it gains by going
-      down, the aircraft stalls more often
+      Only throttle can make that up while the nose is held down, so TECS is
+      told. Do not hold the cap up instead: without the speed it gains by
+      going down, the aircraft stalls more often
      */
     const float demand_deg = nav_pitch_cd * 0.01f;
     const bool fast = stall_prot.allowed_lf > PITCH_CAP_MAX_LF ||
@@ -951,6 +952,7 @@ void Plane::apply_load_factor_pitch_limit(void)
     }
     const float cap_deg = stall_prot.pitch_cap_deg;
     stall_prot.active |= 2U;
+    TECS_controller.set_pitch_held_down();
     if (stall_prot.measured_lf > stall_prot.allowed_lf) {
         // the load itself, not only its prediction, is over: tell TECS too,
         // so its height integrator stops asking for more pitch. Not on the
