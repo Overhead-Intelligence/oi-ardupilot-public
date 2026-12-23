@@ -2851,6 +2851,24 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
+    def PitotChecksLowInSteps(self):
+        '''PITOT_OPTIONS: a low airspeed sensor found while the lift motors help is not taken straight back'''
+        self.fly_pitot_check_aircraft()
+        ratio = self.get_parameter('SIM_ARSPD_RATIO')
+        # a reading somewhat low brings in the lift motors. By the time it falls
+        # far enough to be found they carry the aircraft, and the wing shows
+        # neither a good sensor nor a bad one
+        self.set_parameter('SIM_ARSPD_RATIO', ratio / 0.7**2)
+        self.wait_servo_channel_value(5, 1250, comparator=operator.gt, timeout=20)
+        self.set_parameter('SIM_ARSPD_RATIO', ratio / 0.3**2)
+        self.wait_statustext('Airspeed 1 reads low for the wing, not used', check_context=True, timeout=10)
+        self.delay_sim_time(25)
+        if self.statustext_in_collections('Airspeed 1 passes its checks again'):
+            raise NotAchievedException("a low sensor was taken back")
+        self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
     def PitotChecksSpareSensor(self):
         '''PITOT_OPTIONS: without GPS a transition ends with a second sensor that is not used'''
         self.fly_pitot_check_aircraft({'ARSPD2_TYPE': 100, 'ARSPD2_USE': 0, 'ARSPD2_PIN': 2, 'ARSPD2_RATIO': 2})
@@ -4177,6 +4195,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.PitotChecksNoGPSNoDCM,
             self.PitotChecksStall,
             self.PitotChecksSinkingAir,
+            self.PitotChecksLowInSteps,
             self.PitotChecksSpareSensor,
             self.PitotChecksFrozenInHover,
             self.PitotChecksArmInAir,

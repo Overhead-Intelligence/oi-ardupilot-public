@@ -484,6 +484,9 @@ void PitotCheck::check_wing(uint8_t i, float dt)
 
     if (s.wing_bad_s > PITOT_WING_BAD_S) {
         set_fault(i, high ? FAULT_READS_HIGH : FAULT_READS_LOW, true);
+        // with the lift motors carrying the aircraft the good time from before
+        // the fault is still there, and would bring the sensor straight back
+        s.wing_good_s = 0;
     } else if (s.wing_good_s > PITOT_WING_GOOD_S) {
         set_fault(i, FAULT_READS_HIGH | FAULT_READS_LOW, false);
     }
