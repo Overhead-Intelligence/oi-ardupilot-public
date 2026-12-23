@@ -134,9 +134,16 @@ PitotCheck::WingState PitotCheck::get_wing_state() const
         }
     }
 #endif
+    bool vtol_stage = plane.flight_stage == AP_FixedWing::FlightStage::VTOL;
+#if HAL_QUADPLANE_ENABLED
+    // the stage still says VTOL for a moment after the lift motors have helped.
+    // That must not start the wing-borne time again: when the help comes back
+    // sooner than PITOT_WING_BORNE_S, over and over, the checks would never run
+    vtol_stage = vtol_stage && plane.quadplane.in_vtol_auto();
+#endif
     if (plane.flight_stage == AP_FixedWing::FlightStage::TAKEOFF ||
         plane.flight_stage == AP_FixedWing::FlightStage::LAND ||
-        plane.flight_stage == AP_FixedWing::FlightStage::VTOL ||
+        vtol_stage ||
         plane.flight_stage == AP_FixedWing::FlightStage::ABORT_LANDING) {
         return WingState::NOT_FLYING;
     }

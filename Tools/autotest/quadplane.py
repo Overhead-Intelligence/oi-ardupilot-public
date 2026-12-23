@@ -2846,6 +2846,27 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
+    def PitotChecksSinkingAir(self):
+        '''PITOT_OPTIONS: a good airspeed sensor thrown out in sinking air is taken back'''
+        self.fly_pitot_check_aircraft()
+        # straight ahead: in a circle the turn soon hides a wrong wind estimate
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 60),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 40000, 0, 150),
+        ])
+        self.set_current_waypoint(2)
+        self.delay_sim_time(60)
+        self.set_parameters({'SIM_WIND_DIR_Z': -90, 'SIM_WIND_SPD': 4})
+        self.delay_sim_time(30)
+        self.set_parameter('SIM_WIND_SPD', 0)
+        # sinking air this strong looks like a pitot that reads high
+        if self.statustext_in_collections('Airspeed 1 reads high for the wing, not used'):
+            self.wait_statustext('Airspeed 1 passes its checks again', check_context=True, timeout=90)
+        self.delay_sim_time(20)
+        self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
     def assert_altitude_in_band(self, low, high):
         alt = self.get_altitude(relative=True)
         self.progress("altitude %.0f m" % alt)
@@ -4131,6 +4152,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.PitotChecksNoGPS,
             self.PitotChecksNoGPSNoDCM,
             self.PitotChecksStall,
+            self.PitotChecksSinkingAir,
             self.PitotChecksSpareSensor,
             self.PitotChecksFrozenInHover,
             self.PitotChecksArmInAir,
