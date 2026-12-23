@@ -698,7 +698,9 @@ private:
         float allowed_lf = 1.0f;     // available_lf / STALL_LF_MARGIN, with a floor
         float roll_limit_deg = 90;   // dynamic roll limit, rate limited on the way back up
         float pitch_cap_deg = 90;    // pitch demand cap from excess load, 90 = none
-        uint8_t active;              // bit 0 roll limit active, bit 1 pitch cap active
+        float bank_demand_deg;       // size of the demanded bank, fading once it falls
+        float bank_over_deg;         // bank beyond that, fading too
+        uint8_t active;              // bit 0 roll limit active, bit 1 pitch cap active, bit 2 TECS told, bit 3 dip limited
     } stall_prot;
 
     // Mission library
@@ -919,6 +921,7 @@ private:
     float stall_margin_airspeed(void) const;
     void apply_load_factor_pitch_limit(void);
     bool stall_option_enabled(uint8_t bit) const;
+    float stall_pitch_cap_floor(float dt);
     void adjust_altitude_target();
     void setup_alt_slope(void);
     int32_t get_RTL_altitude_cm() const;
