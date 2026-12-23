@@ -1133,6 +1133,26 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
+    def EnergyControllerRTLClimb(self):
+        '''energy controller climbs before it flies home, also when terrain following'''
+        self.install_terrain_handlers_context()
+        climb = 40
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "TERRAIN_FOLLOW": 1,
+            "RTL_CLIMB_MIN": climb,
+        })
+        self.takeoff(alt=100)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('CRUISE')
+        self.wait_distance_to_home(1500, 2500, timeout=120)
+        start = self.get_altitude(relative=True)
+        self.change_mode('RTL')
+        # the ground is nearly flat here: without the climb it stays level until it is home
+        self.wait_altitude(start + climb - 10, start + climb + 30, relative=True, timeout=30)
+        self.assert_current_onboard_log_contains_message("ENRG")
+        self.fly_home_land_and_disarm()
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -8537,6 +8557,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.StallGustMargin,
             self.EnergyController,
             self.EnergyControllerNoGPS,
+            self.EnergyControllerRTLClimb,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,
