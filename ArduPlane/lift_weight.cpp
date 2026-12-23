@@ -192,8 +192,9 @@ void LiftWeight::update()
     }
 
     const bool armed = hal.util->get_soft_armed();
-    if (armed && !was_armed) {
-        // the load may have changed on the ground
+    if (armed && !was_armed && !plane.is_flying()) {
+        // the load may have changed on the ground. Armed again in the air it
+        // has not, and the raised speeds must not drop
         measured_kg = 0;
     }
     was_armed = armed;

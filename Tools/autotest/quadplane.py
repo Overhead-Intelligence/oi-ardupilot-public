@@ -2549,6 +2549,14 @@ return update()
         speed_heavy = cruise_airspeed()
         if abs(speed_heavy - 18 * math.sqrt(weight / 14)) > 1.5:
             raise NotAchievedException("airspeed %.1f, expected %.1f" % (speed_heavy, 18 * math.sqrt(weight / 14)))
+
+        self.start_subtest("Armed again in the air it still flies faster")
+        self.disarm_vehicle(force=True)
+        self.delay_sim_time(1)
+        self.arm_vehicle(force=True)
+        speed_rearmed = cruise_airspeed()
+        if abs(speed_rearmed - speed_heavy) > 1:
+            raise NotAchievedException("airspeed %.1f, before arming again %.1f" % (speed_rearmed, speed_heavy))
         self.fly_home_land_and_disarm(timeout=300)
         self.set_parameters({
             'SIM_VIB_FREQ_X': 0,
