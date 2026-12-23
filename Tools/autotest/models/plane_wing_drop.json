@@ -1,0 +1,29 @@
+# The default SITL plane with a wing that stalls on one side first, for tests
+# of stall recovery. Coefficients that are not here keep the default of
+# libraries/SITL/SIM_Plane.h.
+
+# The default plane's wing stalls all at once, and with its centre of gravity
+# so far forward the elevator cannot stall it. Here the centre of gravity is
+# further back and each outer wing panel stalls at its own angle of attack,
+# about 6 deg on the right and 2 deg less on the left: roll rate no longer
+# damps the roll, an aileron put against it does little, and the left wing
+# drops. In a left turn that is the low wing, in a right turn the high one.
+# Past the stall the wing carries hardly more, and the nose goes down.
+# See Plane::tipStall().
+
+{
+    "tip_stall_alpha": 0.105,
+    "tip_stall_width": 0.02,
+    "tip_stall_loss": 0.9,
+    "tip_stall_diff": 0.03,
+    "tip_stall_y": 0.3,
+    "tip_stall_deltaa": 0.04,
+    "tip_stall_c_l": 0.67,
+    "tip_stall_c_m": -0.2,
+    "tip_stall_c_n": 0.134,
+    "CGOffset": [
+        -0.04,
+        0.0,
+        -0.05
+    ]
+}

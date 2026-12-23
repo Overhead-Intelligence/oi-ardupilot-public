@@ -188,6 +188,15 @@ void Plane::load_coeffs(const char *model_json)
         COFF_FLOAT(deltaa_max),
         COFF_FLOAT(deltae_max),
         COFF_FLOAT(deltar_max),
+        COFF_FLOAT(tip_stall_alpha),
+        COFF_FLOAT(tip_stall_width),
+        COFF_FLOAT(tip_stall_loss),
+        COFF_FLOAT(tip_stall_diff),
+        COFF_FLOAT(tip_stall_y),
+        COFF_FLOAT(tip_stall_deltaa),
+        COFF_FLOAT(tip_stall_c_l),
+        COFF_FLOAT(tip_stall_c_m),
+        COFF_FLOAT(tip_stall_c_n),
         { "CGOffset", &coefficient.CGOffset, VarType::VECTOR3F },
     };
 
@@ -269,6 +278,42 @@ float Plane::dragCoeff(float alpha) const
 	return c_drag_a;
 }
 
+/*
+  lift coefficient the left and the right outer wing panel have lost to the
+  stall. liftCoeff() stalls the whole wing at once, so the aircraft can only
+  sink. A real wing often stalls on one side first: that wing drops, and
+  its aileron does not stop it.
+
+  Each panel meets the air at its own angle of attack: larger on the wing
+  that goes down and on the one whose aileron is down. Past the stall it
+  gains lift more slowly, so roll rate no longer damps the roll, and an
+  aileron put against it adds little or makes it worse
+ */
+void Plane::tipStall(float inputAileron, float &lost_left, float &lost_right) const
+{
+    lost_left = 0;
+    lost_right = 0;
+    const float width = coefficient.tip_stall_width;
+    if (!is_positive(coefficient.tip_stall_alpha) || !is_positive(width) || airspeed < 1) {
+        return;
+    }
+    // hand over to the stall of the whole wing in liftCoeff()
+    const float alpha_max = coefficient.alpha_stall;
+    const float fade = constrain_float((alpha_max - angle_of_attack) / (0.2 * alpha_max), 0, 1);
+    if (is_zero(fade)) {
+        return;
+    }
+    const float from_roll = gyro.x * coefficient.tip_stall_y / airspeed;
+    const float from_aileron = coefficient.tip_stall_deltaa * inputAileron;
+    const float scale = fade * coefficient.tip_stall_loss * coefficient.c_lift_a * width;
+    const float over = angle_of_attack - coefficient.tip_stall_alpha;
+
+    const float over_right = over + from_roll - from_aileron;
+    const float over_left = over - from_roll + from_aileron + coefficient.tip_stall_diff;
+    lost_right = scale * logf(1 + expf(constrain_float(over_right / width, -30, 30)));
+    lost_left = scale * logf(1 + expf(constrain_float(over_left / width, -30, 30)));
+}
+
 // Torque calculation function
 Vector3f Plane::getTorque(float inputAileron, float inputElevator, float inputRudder, float inputThrust, const Vector3f &force) const
 {
@@ -328,6 +373,13 @@ Vector3f Plane::getTorque(float inputAileron, float inputElevator, float inputRu
 		la = qbar*b*(c_l_0 + c_l_b*beta + c_l_p*b*p/(2*effective_airspeed) + c_l_r*b*r/(2*effective_airspeed) + c_l_deltaa*inputAileron + c_l_deltar*inputRudder);
 		ma = qbar*c*(c_m_0 + c_m_a*alpha + c_m_q*c*q/(2*effective_airspeed) + c_m_deltae*inputElevator);
 		na = qbar*b*(c_n_0 + c_n_b*beta + c_n_p*b*p/(2*effective_airspeed) + c_n_r*b*r/(2*effective_airspeed) + c_n_deltaa*inputAileron + c_n_deltar*inputRudder);
+
+		// the wing that lost more lift drops and drags the nose toward it
+		float lost_left, lost_right;
+		tipStall(inputAileron, lost_left, lost_right);
+		la += qbar*b*coefficient.tip_stall_c_l*0.5*(lost_right - lost_left);
+		ma += qbar*c*coefficient.tip_stall_c_m*0.5*(lost_right + lost_left);
+		na += qbar*b*coefficient.tip_stall_c_n*0.5*(lost_right - lost_left);
 	}
 
 
@@ -363,6 +415,10 @@ Vector3f Plane::getForce(float inputAileron, float inputElevator, float inputRud
 	//request lift and drag alpha-coefficients from the corresponding functions
 	double c_lift_a = liftCoeff(alpha);
 	double c_drag_a = dragCoeff(alpha);
+
+	float lost_left, lost_right;
+	tipStall(inputAileron, lost_left, lost_right);
+	c_lift_a -= 0.5*(lost_right + lost_left);
 
 	//convert coefficients to the body frame
 	double c_x_a = -c_drag_a*cos(alpha)+c_lift_a*sin(alpha);

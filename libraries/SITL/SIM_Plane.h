@@ -86,6 +86,17 @@ protected:
         float deltaa_max = 0.3491;
         float deltae_max = 0.3491;
         float deltar_max = 0.3491;
+        // stall of the outer wing panels, each at its own angle of attack, so
+        // that one wing can drop. Off while tip_stall_alpha is zero, see tipStall()
+        float tip_stall_alpha = 0;    // angle of attack at which a panel stalls, rad
+        float tip_stall_width = 0.04; // how gradually, rad
+        float tip_stall_loss = 0.6;   // part of c_lift_a lost past the stall
+        float tip_stall_diff = 0;     // how much earlier the left panel stalls, rad
+        float tip_stall_y = 0.3;      // distance of a panel from the centreline, m
+        float tip_stall_deltaa = 0.04; // change of a panel's angle of attack with full aileron, rad
+        float tip_stall_c_l = 1.0;    // rolling moment per lift coefficient lost on one side
+        float tip_stall_c_m = 0;      // pitching moment per lift coefficient lost
+        float tip_stall_c_n = 0;      // yawing moment, toward the wing that lost more
         // the X CoG offset should be -0.02, but that makes the plane too tail heavy
         // in manual flight. Adjusted to -0.15 gives reasonable flight
         Vector3f CGOffset{-0.15, 0, -0.05};
@@ -128,6 +139,7 @@ protected:
     void load_coeffs(const char *model_json);
     float liftCoeff(float alpha) const;
     float dragCoeff(float alpha) const;
+    void tipStall(float inputAileron, float &lost_left, float &lost_right) const;
     Vector3f getForce(float inputAileron, float inputElevator, float inputRudder) const;
     Vector3f getTorque(float inputAileron, float inputElevator, float inputRudder, float inputThrust, const Vector3f &force) const;
     void calculate_forces(const struct sitl_input &input, Vector3f &rot_accel);
