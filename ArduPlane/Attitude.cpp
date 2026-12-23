@@ -867,7 +867,7 @@ float Plane::stall_margin_airspeed(void) const
 // fastest the pitch cap comes back, deg/s
 #define PITCH_CAP_RELEASE_RATE 15.0f
 
-// no pitch cap while the allowed load factor is above this
+// no new pitch cap while the allowed load factor is above this
 #define PITCH_CAP_MAX_LF 2.5f
 
 // how far under its height the pitch cap may ask for a descent, m, and the
@@ -953,15 +953,19 @@ void Plane::apply_load_factor_pitch_limit(void)
       In rough air every gust pushes the cap down at once and it comes back
       slowly, so the nose sinks and the aircraft speeds up. That ends where
       the wing could carry PITCH_CAP_MAX_LF, about 1.7 times the stall
-      speed: there is no new cap above it, and one still on comes back
-      without the rate limit. Without this, a light aircraft in strong
-      turbulence flew from 157 m into the ground in SITL.
+      speed: there is no new cap above it. Without this, a light aircraft in
+      strong turbulence flew from 157 m into the ground in SITL.
 
       The same holds at AIRSPEED_MAX, which can be the lower of the two
       speeds (AIRSPEED_STALL 19.5, AIRSPEED_MAX 30: 2.5 g is at 32.3 m/s):
       there TECS needs the nose up to slow down, and the cap held the
       aircraft above AIRSPEED_MAX for a third of a flight in strong
-      turbulence
+      turbulence.
+
+      A cap still on comes back no faster there either. Let go at once, 12 to
+      15 m under the height, the nose came up 25 degrees within a second. In
+      4 of 296 flights that pull stalled the wing at 30 to 34 m/s and cost
+      74 to 116 m
      */
     const float demand_deg = nav_pitch_cd * 0.01f;
     const bool fast = stall_prot.allowed_lf > PITCH_CAP_MAX_LF ||
@@ -984,11 +988,8 @@ void Plane::apply_load_factor_pitch_limit(void)
         // the allowed load toward the pitch TECS asks for
         const float goal_deg = overloaded ? target_deg : demand_deg;
         if (goal_deg > stall_prot.pitch_cap_deg) {
-            float step_deg = (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
-            if (!fast) {
-                step_deg = MIN(step_deg, PITCH_CAP_RELEASE_RATE * dt);
-            }
-            stall_prot.pitch_cap_deg += step_deg;
+            const float step_deg = (goal_deg - stall_prot.pitch_cap_deg) * (1.0f - expf(-dt / PITCH_CAP_RELEASE_TC));
+            stall_prot.pitch_cap_deg += MIN(step_deg, PITCH_CAP_RELEASE_RATE * dt);
         }
     }
     if (!overloaded && stall_prot.pitch_cap_deg >= demand_deg - 0.5f) {
