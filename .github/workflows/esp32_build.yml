@@ -2,7 +2,7 @@ name: ESP32 Build
 
 on:
   push:
-    branches: ['**']  # excludes tag pushes
+    branches: [main, development, master, 'v[0-9]+.[0-9]+']  # excludes tag pushes
     paths-ignore:
       # remove non copter and plane vehicles
       - 'AntennaTracker/**'

@@ -2,7 +2,7 @@ name: test scripts
 
 on:
   push:
-    branches: ['**']  # excludes tag pushes
+    branches: [main, development, master, 'v[0-9]+.[0-9]+']  # excludes tag pushes
   pull_request:
   workflow_dispatch:
 
