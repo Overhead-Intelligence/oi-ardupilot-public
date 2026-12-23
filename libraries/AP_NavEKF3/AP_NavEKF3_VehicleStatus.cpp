@@ -366,6 +366,11 @@ void NavEKF3_core::detectFlight()
                 // to a high certainty we are flying
                 inFlight = true;
             }
+            // no ground speed without GPS: a high airspeed well away from the
+            // initial height is flight too
+            if (highAirSpd && largeHgtChange) {
+                inFlight = true;
+            }
         } else {
             // to a high certainty we are not flying
             onGround = true;

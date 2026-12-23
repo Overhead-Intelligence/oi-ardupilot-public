@@ -488,6 +488,10 @@ public:
     // request full backend reset, currently only implemented for EKF3
     // returns true if the reset was performed
     bool reset_configured_backend(void);
+
+    // restart the configured backend in forward flight, using the DCM attitude and the airspeed
+    // sensor. Needs neither GPS nor level flight. Returns true if the restart was performed
+    bool restart_configured_backend_in_flight(void);
 #endif  // AP_AHRS_EKF_RESET_ENABLED
 
     // set position, velocity and yaw sources to either 0=primary, 1=secondary, 2=tertiary

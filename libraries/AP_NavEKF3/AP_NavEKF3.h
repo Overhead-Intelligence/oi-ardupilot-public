@@ -19,6 +19,7 @@
  */
 #pragma once
 
+#include <AP_AHRS/AP_AHRS_config.h>
 #include <AP_Common/Location.h>
 #include <AP_Math/AP_Math.h>
 #include <AP_Param/AP_Param.h>
@@ -387,6 +388,15 @@ public:
     // Do a reset and bootstrap alignment of all EKF cores
     // return true if successful for all cores
     bool InitialiseFilterBootstrap();
+
+#if AP_AHRS_EKF_RESET_ENABLED
+    // Restart all cores in forward flight. No GPS is needed and the vehicle does not have to be level.
+    // attitude     : body to NED rotation now, from a source independent of the EKF
+    // trueAirspeed : from an airspeed sensor (m/s)
+    // velD         : vertical speed, down positive (m/s)
+    // The wind, sensor biases and learned magnetic field are discarded. Returns true if every core restarted.
+    bool realignInFlight(const Quaternion &attitude, float trueAirspeed, float velD);
+#endif
 
 private:
     class AP_DAL &dal;
