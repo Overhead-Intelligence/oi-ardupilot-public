@@ -120,6 +120,19 @@ public:
         _path_proportion = constrain_float(path_proportion, 0.0f, 1.0f);
     }
 
+    // the height demand of the next update_pitch_throttle() is a point on a
+    // planned path that climbs at this rate. The path is followed as it is,
+    // without the filter that otherwise smooths and delays the demand, and
+    // height errors are closed with this time constant if it's shorter than
+    // TECS_TIME_CONST. climb_rate_ahead is that of the path as far ahead as
+    // the aircraft takes to follow a change of pitch
+    void set_height_path(float climb_rate, float climb_rate_ahead, float time_constant) {
+        _path_climb_rate = climb_rate;
+        _path_climb_rate_ahead = climb_rate_ahead;
+        _path_time_constant = time_constant;
+        _path_requested = true;
+    }
+
     // set soaring flag
     void set_gliding_requested_flag(bool gliding_requested) {
         _flags.gliding_requested = gliding_requested;
@@ -167,6 +180,14 @@ public:
     static const struct AP_Param::GroupInfo var_info[];
 
 private:
+    // the height demand is on a planned path
+    bool _path_requested;
+    bool _on_path;
+    float _path_climb_rate;
+    float _path_climb_rate_ahead;
+    float _path_time_constant;
+    void _follow_height_path(void);
+
     // Last time update_50Hz was called
     uint64_t _update_50hz_last_usec;
 
