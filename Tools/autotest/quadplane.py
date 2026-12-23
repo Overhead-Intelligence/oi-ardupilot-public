@@ -2812,6 +2812,21 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.assert_prearm_failure('at rest, check pitot', other_prearm_failures_fatal=False)
         self.set_parameter('SIM_ARSPD_FAIL', 0)
 
+    def PitotChecksFrozenInHover(self):
+        '''PITOT_OPTIONS: a frozen airspeed sensor stays out in hover'''
+        self.fly_pitot_check_aircraft()
+        self.set_parameter('SIM_ARSPD_FAIL', 22)
+        self.wait_statustext('Airspeed 1 reading is frozen, not used', check_context=True, timeout=20)
+        self.set_rc(3, 1500)
+        self.change_mode('QLOITER')
+        self.delay_sim_time(40)
+        if self.statustext_in_collections('Airspeed 1 passes its checks again'):
+            raise NotAchievedException("a frozen sensor was taken back")
+        self.set_parameter('SIM_ARSPD_FAIL', 0)
+        self.wait_statustext('Airspeed 1 passes its checks again', check_context=True, timeout=30)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
     def assert_altitude_in_band(self, low, high):
         alt = self.get_altitude(relative=True)
         self.progress("altitude %.0f m" % alt)
@@ -4097,6 +4112,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.PitotChecksNoGPS,
             self.PitotChecksNoGPSNoDCM,
             self.PitotChecksStall,
+            self.PitotChecksFrozenInHover,
             self.PitotChecksArmInAir,
             self.MAV_CMD_NAV_TAKEOFF,
             self.Q_GUIDED_MODE,

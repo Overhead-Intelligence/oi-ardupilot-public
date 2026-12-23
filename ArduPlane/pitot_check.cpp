@@ -317,10 +317,11 @@ void PitotCheck::check_frozen(uint8_t i, uint32_t now_ms)
     SensorState &s = state[i];
     const float raw_airspeed = plane.airspeed.get_raw_airspeed(i);
     const float pressure = plane.airspeed.get_differential_pressure(i);
-    // exact compare on purpose: any change at all counts
+    // exact compare on purpose: any change at all counts. A sensor that was
+    // found frozen has to change to count as good again, in hover as well
     if (memcmp(&raw_airspeed, &s.last_raw_airspeed, sizeof(raw_airspeed)) != 0 ||
         memcmp(&pressure, &s.last_pressure, sizeof(pressure)) != 0 ||
-        wing_borne_s < PITOT_WING_BORNE_S) {
+        (wing_borne_s < PITOT_WING_BORNE_S && (s.faults & FAULT_FROZEN) == 0)) {
         s.last_raw_airspeed = raw_airspeed;
         s.last_pressure = pressure;
         s.last_change_ms = now_ms;
