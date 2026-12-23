@@ -961,6 +961,7 @@ void AP_EnergyControl::update(float hgt_dem, float EAS_dem, float load_factor, f
 void AP_EnergyControl::write_log(uint64_t now) const
 {
     // @LoggerMessage: ENRG
+    // @Vehicles: Plane
     // @Description: Energy controller: cruise speed and height control in place of TECS
     // @Field: TimeUS: Time since system startup
     // @Field: H: height
