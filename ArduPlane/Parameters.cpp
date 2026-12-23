@@ -1270,6 +1270,12 @@ const AP_Param::GroupInfo ParametersG2::var_info[] = {
     // @User: Advanced
     AP_GROUPINFO("CLIMB_SLOPE_HGT", 39, ParametersG2, waypoint_climb_slope_height_min, 25),
 
+#if AP_PLANE_PITOT_CHECK_ENABLED
+    // @Group: PITOT_
+    // @Path: pitot_check.cpp
+    AP_SUBGROUPINFO(pitot_check, "PITOT_", 59, ParametersG2, PitotCheck),
+#endif
+
     // @Param: GUIDED_TIMEOUT
     // @DisplayName: Timeout for external guided command.
     // @Description: If external guided command was not received by this timeout, the vehicle will revert to regular GUIDED mode.

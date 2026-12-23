@@ -988,6 +988,21 @@ float AP_AHRS::head_wind(void) const
     return alignment * wind_estimate().xy().length();
 }
 
+// start the wind estimates again from an airspeed that did not come from the
+// airspeed sensor
+void AP_AHRS::reset_wind_from_airspeed(float eas, float accuracy, float max_diff)
+{
+    WITH_SEMAPHORE(_rsem);
+#if HAL_NAVEKF3_AVAILABLE
+    const float eas2tas = get_EAS2TAS();
+    EKF3.resetWindFromAirspeed(eas * eas2tas, accuracy * eas2tas, max_diff * eas2tas);
+#endif
+#if AP_AHRS_DCM_ENABLED
+    // used when EKF3 gives no wind, as in a transition
+    dcm.reset_wind_from_airspeed(eas, max_diff);
+#endif
+}
+
 /*
   return true if the current AHRS airspeed estimate is directly derived from an airspeed sensor
  */

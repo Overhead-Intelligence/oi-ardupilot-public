@@ -2511,6 +2511,412 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.change_mode('QLAND')
         self.wait_disarmed(timeout=180)
 
+    def set_pitot_check_parameters(self):
+        # the simulated wing: about 5.7 m/s stall speed, no lift at -4.6 deg,
+        # stall 31.6 deg above that. PTCK.Dif averages zero in cruise with -4.1
+        self.set_parameters({
+            'PITOT_OPTIONS': 7,
+            'PITOT_WING_A0': -4.1,
+            'PITOT_WING_RNG': 31.6,
+            'PITOT_WING_ERR': 3,
+            'AIRSPEED_STALL': 5.7,
+            # the checks against GPS speed and the EKF wind off: they stop
+            # without GPS, and these checks must do without them
+            'ARSPD_OPTIONS': 0,
+            # the simulated plane sideslips in tight turns, which the wing
+            # check reads as a few degrees of angle of attack
+            'WP_LOITER_RAD': 300,
+        })
+
+    def PitotChecks(self):
+        '''PITOT_OPTIONS: airspeed sensor checks that need no GPS'''
+        self.set_pitot_check_parameters()
+        ratio = self.get_parameter('SIM_ARSPD_RATIO')
+        self.context_collect('STATUSTEXT')
+
+        self.start_subtest("The wing check without a stall speed stops arming")
+        self.wait_ready_to_arm()
+        self.set_parameter('AIRSPEED_STALL', 0)
+        self.assert_prearm_failure('Airspeed wing check needs AIRSPEED_STALL', other_prearm_failures_fatal=False)
+        self.set_parameter('AIRSPEED_STALL', 5.7)
+
+        self.start_subtest("A pitot holding water on the ground stops arming")
+        self.wait_ready_to_arm()
+        self.set_parameter('SIM_ARSPD_FAIL', 19)
+        self.delay_sim_time(200)
+        self.assert_prearm_failure('Airspeed 1 reads 19 at rest', other_prearm_failures_fatal=False)
+        self.set_parameter('SIM_ARSPD_FAIL', 0)
+        self.wait_ready_to_arm()
+        self.context_clear_collection('STATUSTEXT')
+
+        self.start_subtest("A good pitot flies turns and climbs with no fault")
+        wps = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 60),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1000, 0, 120),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 1000, 500, 80),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, 500, 120),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 300, 0, 120),
+        ])
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_statustext('Transition done', check_context=True, timeout=120)
+        self.wait_current_waypoint(5, timeout=300)
+        self.delay_sim_time(60)
+        if self.statustext_in_collections('Airspeed 1 read'):
+            raise NotAchievedException("fault on a good pitot")
+
+        def check_fault(name, value, text, drift=0):
+            self.start_subtest("Fault in flight: %s, over %u s" % (text, drift))
+            good = {'SIM_ARSPD_FAIL': 0, 'SIM_ARSPD_RATIO': ratio}[name]
+            self.context_clear_collection('STATUSTEXT')
+            t0 = self.get_sim_time()
+            while self.get_sim_time() - t0 < drift and not self.statustext_in_collections(text):
+                self.set_parameter(name, good + (value - good) * (self.get_sim_time_cached() - t0) / drift)
+                self.delay_sim_time(1)
+            if drift == 0:
+                self.set_parameter(name, value)
+            self.wait_statustext(text, check_context=True, timeout=60)
+            self.progress("%s after %.1f s" % (text, self.get_sim_time() - t0))
+            # the aircraft flies on without the sensor, and the airspeed it
+            # uses is right (the air is calm, so the groundspeed is the true
+            # airspeed): the bad reading did not stay in the wind estimate
+            self.delay_sim_time(20)
+            hud = self.assert_receive_message('VFR_HUD', timeout=10)
+            self.progress("airspeed used %.1f, true %.1f m/s" % (hud.airspeed, hud.groundspeed))
+            if abs(hud.airspeed - hud.groundspeed) > 5:
+                raise NotAchievedException("airspeed used %.1f m/s, true %.1f" % (hud.airspeed, hud.groundspeed))
+            self.assert_altitude_in_band(70, 200)
+            self.set_parameter(name, good)
+            self.wait_statustext('Airspeed 1 passes its checks again', check_context=True, timeout=120)
+            self.delay_sim_time(20)
+
+        check_fault('SIM_ARSPD_FAIL', 22, 'Airspeed 1 reading is frozen, not used')
+        # the reading is sqrt(1/x) of the true airspeed when the ratio is x times larger
+        check_fault('SIM_ARSPD_RATIO', ratio * 7, 'Airspeed 1 reads low for the wing, not used')
+        check_fault('SIM_ARSPD_RATIO', ratio / 4, 'Airspeed 1 reads high for the wing, not used')
+        # the EKF turns a sudden change away, but its wind follows a slow one
+        # and has to start again
+        check_fault('SIM_ARSPD_RATIO', ratio * 7, 'Airspeed 1 reads low for the wing, not used', drift=90)
+        check_fault('SIM_ARSPD_RATIO', ratio / 6, 'Airspeed 1 reads high for the wing, not used', drift=90)
+
+        self.fly_home_land_and_disarm(timeout=300)
+
+    def PitotChecksNoGPS(self):
+        '''PITOT_OPTIONS: the airspeed sensor fails and recovers in a turn without GPS'''
+        self.pitot_checks_no_gps(ahrs_options=0)
+
+    def PitotChecksNoGPSNoDCM(self):
+        '''PITOT_OPTIONS: the same, flying on the attitude of an EKF without aiding'''
+        self.pitot_checks_no_gps(ahrs_options=3)
+
+    def pitot_checks_no_gps(self, ahrs_options):
+        # a wing that stalls at 18 m/s, 11 deg above zero lift, so the cruise is
+        # at 1.3 times the stall speed. The default one cruises at over 4 times
+        # it, where the wing's angle hardly shows a wrong reading
+        self.customise_SITL_commandline(
+            [],
+            model="quadplane:@ROMFS/models/quadplane-stall18.json",
+            defaults_filepath=self.model_defaults_filepath("quadplane"),
+            wipe=True)
+        self.set_parameters({
+            'PITOT_OPTIONS': 7,
+            'AIRSPEED_STALL': 18,
+            'AIRSPEED_MIN': 19,
+            'AIRSPEED_CRUISE': 23,
+            'AIRSPEED_MAX': 30,
+            'ROLL_LIMIT_DEG': 34,
+            'Q_ASSIST_SPEED': 18.5,
+            'ARSPD_OPTIONS': 0,
+            'WP_LOITER_RAD': 300,
+            'AHRS_OPTIONS': ahrs_options,
+            # without vibration, GPS and airspeed the simulated aircraft counts
+            # as standing still, and the checks then do not run
+            'INS_STILL_THRESH': 0,
+        })
+        ratio = self.get_parameter('SIM_ARSPD_RATIO')
+        self.context_collect('STATUSTEXT')
+        wps = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 60),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 300, 0, 150),
+        ])
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_altitude(145, 155, relative=True, timeout=300)
+        self.set_message_rate_hz('SIM_STATE', 10)
+        self.set_message_rate_hz('ATTITUDE', 10)
+        self.set_parameter('SIM_GPS1_ENABLE', 0)
+        self.delay_sim_time(30)
+
+        def check_good_sensor(what, duration):
+            self.start_subtest("%s: a good airspeed sensor stays in use" % what)
+            self.context_clear_collection('STATUSTEXT')
+            self.delay_sim_time(duration)
+            if self.statustext_in_collections('not used'):
+                raise NotAchievedException("a good airspeed sensor was rejected")
+
+        def check_fault(what, name, value, text):
+            self.start_subtest("%s: %s" % (what, text))
+            good = {'SIM_ARSPD_FAIL': 0, 'SIM_ARSPD_RATIO': ratio}[name]
+            self.context_clear_collection('STATUSTEXT')
+            self.set_parameter(name, value)
+            # the low reading starts a transition at once, and the lift motors
+            # then unload the wing, so it has to be found before that hides it
+            self.wait_statustext(text, check_context=True, timeout=10)
+            # without any airspeed the transition would not end, and with the
+            # lift motors on the attitude estimate drifts until the aircraft dives
+            height = self.assert_receive_message('SIM_STATE', timeout=10).alt
+            self.delay_sim_time(20)
+            self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+            error = 0
+            lost = 0
+            tstart = self.get_sim_time()
+            while self.get_sim_time_cached() - tstart < 70:
+                sim = self.assert_receive_message('SIM_STATE', timeout=10)
+                att = self.assert_receive_message('ATTITUDE', timeout=10)
+                error = max(error, abs(math.degrees(sim.roll - att.roll)), abs(math.degrees(sim.pitch - att.pitch)))
+                lost = max(lost, height - sim.alt)
+            self.progress("attitude error up to %.0f deg, height lost %.0f m" % (error, lost))
+            if error > 12 or lost > 30:
+                raise NotAchievedException("attitude error %.0f deg, height lost %.0f m" % (error, lost))
+            self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+            self.set_parameter(name, good)
+            self.wait_statustext('Airspeed 1 passes its checks again', check_context=True, timeout=120)
+            self.delay_sim_time(20)
+
+        def wait_pitch_drift(low, high):
+            '''wait until the EKF's pitch has been too high by low to high degrees for 4 s'''
+            # it comes and goes in the turn. At AHRS_OPTIONS 0 the aircraft flies
+            # on DCM now, and the EKF's attitude is the second one
+            message = 'AHRS2' if ahrs_options == 0 else 'ATTITUDE'
+            self.set_message_rate_hz(message, 10)
+
+            def pitch_drift():
+                sim = self.assert_receive_message('SIM_STATE', timeout=10)
+                ekf = self.assert_receive_message(message, timeout=10)
+                return math.degrees(ekf.pitch - sim.pitch)
+            self.wait_and_maintain_range(
+                "EKF pitch error", low, high, pitch_drift, minimum_duration=4, timeout=300)
+
+        check_fault("No GPS", 'SIM_ARSPD_FAIL', 0.1, 'Airspeed 1 reading is frozen, not used')
+
+        # the lift motors came on and the sensor was out, so the EKF had nothing
+        # left to correct its attitude with, and it starts again only with GPS
+        if not self.statustext_in_collections('EKF3 IMU0 stopped aiding'):
+            raise NotAchievedException("the EKF still has aiding")
+        check_good_sensor("No GPS, EKF without aiding", 120)
+        # a steady turn from here on, because in AUTO the aircraft pulls hard to
+        # get back onto its circle and can stall, which looks like a high reading.
+        # With half the bank the EKF's pitch hardly drifts at AHRS_OPTIONS 0
+        self.set_rc(1, 1700)
+        self.set_rc(3, 1500)
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        # with the EKF's pitch too high the wing seems to fly slower than it
+        # does, and by the EKF's pitch alone this reading would not look low
+        wait_pitch_drift(2.5, 20)
+        check_fault("No GPS, EKF without aiding", 'SIM_ARSPD_RATIO', ratio / 0.4**2,
+                    'Airspeed 1 reads low for the wing, not used')
+        # with no help from the lift motors the aircraft dives to gain speed, and
+        # that unloads the wing as well
+        self.set_parameter('Q_ASSIST_SPEED', -1)
+        check_fault("No GPS, EKF without aiding, Q_ASSIST_SPEED -1", 'SIM_ARSPD_RATIO', ratio * 7,
+                    'Airspeed 1 reads low for the wing, not used')
+        # flown by hand the aircraft does not speed up, and the reading stays so
+        # low that is_flying(), which has nothing else without GPS, turns false
+        self.set_rc(1, 1600)
+        self.set_rc(2, 1600)
+        self.set_rc(3, 1540)
+        self.change_mode('FBWA')
+        self.delay_sim_time(20)
+        # a reading only this low is found late while the EKF's pitch is too high
+        wait_pitch_drift(-20, 1)
+        check_fault("No GPS, EKF without aiding, flown by hand", 'SIM_ARSPD_RATIO', ratio / 0.6**2,
+                    'Airspeed 1 reads low for the wing, not used')
+        self.set_rc(2, 1500)
+        self.set_parameter('Q_ASSIST_SPEED', 18.5)
+
+        self.set_rc(3, 1500)
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        self.set_parameter('SIM_GPS1_ENABLE', 1)
+        check_good_sensor("GPS back", 90)
+        self.set_rc(1, 1500)
+        # not landed from here: from 150 m the descent takes about as long as
+        # fly_home_land_and_disarm() waits for it
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def PitotChecksStall(self):
+        '''PITOT_OPTIONS: a stall is not blamed on the airspeed sensor'''
+        self.set_pitot_check_parameters()
+        # let full back stick stall it, with no help from the lift motors
+        self.set_parameters({
+            'STALL_PREVENTION': 0,
+            'PTCH_LIM_MAX_DEG': 80,
+            'Q_ASSIST_SPEED': -1,
+        })
+        self.context_collect('STATUSTEXT')
+        wps = self.create_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 60),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 300, 0, 400),
+        ])
+        self.check_mission_upload_download(wps)
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_altitude(390, 420, relative=True, timeout=400)
+
+        self.change_mode('FBWA')
+        self.set_rc(3, 1000)
+        self.set_rc(2, 2000)
+        slowest = 100
+        tstart = self.get_sim_time()
+        while self.get_sim_time_cached() - tstart < 20:
+            slowest = min(slowest, self.assert_receive_message('VFR_HUD', timeout=10).airspeed)
+        self.progress("slowest %.1f m/s" % slowest)
+        if slowest > 5:
+            raise NotAchievedException("no stall, slowest %.1f m/s" % slowest)
+        self.set_rc(2, 1500)
+        self.set_rc(3, 1700)
+        self.delay_sim_time(20)
+        if self.statustext_in_collections('Airspeed 1 read'):
+            raise NotAchievedException("a stall was blamed on a good pitot")
+
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def fly_pitot_check_aircraft(self, extra=None):
+        # a wing that stalls at 18 m/s, in a wide circle at 150 m, with GPS
+        self.customise_SITL_commandline(
+            [],
+            model="quadplane:@ROMFS/models/quadplane-stall18.json",
+            defaults_filepath=self.model_defaults_filepath("quadplane"),
+            wipe=True)
+        self.set_parameters({
+            'PITOT_OPTIONS': 7,
+            'AIRSPEED_STALL': 18,
+            'AIRSPEED_MIN': 19,
+            'AIRSPEED_CRUISE': 23,
+            'AIRSPEED_MAX': 30,
+            'ROLL_LIMIT_DEG': 34,
+            'Q_ASSIST_SPEED': 18.5,
+            'ARSPD_OPTIONS': 0,
+            'WP_LOITER_RAD': 300,
+            'INS_STILL_THRESH': 0,
+        })
+        if extra is not None:
+            self.set_parameters(extra)
+            self.reboot_sitl()
+        self.context_collect('STATUSTEXT')
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 60),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 300, 0, 150),
+        ])
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_altitude(145, 155, relative=True, timeout=300)
+        self.delay_sim_time(20)
+
+    def PitotChecksArmInAir(self):
+        '''PITOT_OPTIONS: the check before arming lets the aircraft arm again in the air'''
+        self.fly_pitot_check_aircraft()
+        self.change_mode('FBWA')
+        self.disarm_vehicle(force=True)
+        self.delay_sim_time(2)
+        self.arm_vehicle()
+        self.start_subtest("On the ground it asks for a new near-zero reading")
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+        self.delay_sim_time(20)  # the calibration at boot
+        self.set_parameter('SIM_ARSPD_FAIL', 19)
+        self.delay_sim_time(200)
+        self.assert_prearm_failure('at rest, check pitot', other_prearm_failures_fatal=False)
+        self.set_parameter('SIM_ARSPD_FAIL', 0)
+
+    def PitotChecksFrozenInHover(self):
+        '''PITOT_OPTIONS: a frozen airspeed sensor stays out in hover'''
+        self.fly_pitot_check_aircraft()
+        self.set_parameter('SIM_ARSPD_FAIL', 22)
+        self.wait_statustext('Airspeed 1 reading is frozen, not used', check_context=True, timeout=20)
+        self.set_rc(3, 1500)
+        self.change_mode('QLOITER')
+        self.delay_sim_time(40)
+        if self.statustext_in_collections('Airspeed 1 passes its checks again'):
+            raise NotAchievedException("a frozen sensor was taken back")
+        self.set_parameter('SIM_ARSPD_FAIL', 0)
+        self.wait_statustext('Airspeed 1 passes its checks again', check_context=True, timeout=30)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def PitotChecksLowInSteps(self):
+        '''PITOT_OPTIONS: a low airspeed sensor found while the lift motors help is not taken straight back'''
+        self.fly_pitot_check_aircraft()
+        ratio = self.get_parameter('SIM_ARSPD_RATIO')
+        # a reading somewhat low brings in the lift motors. By the time it falls
+        # far enough to be found they carry the aircraft, and the wing shows
+        # neither a good sensor nor a bad one
+        self.set_parameter('SIM_ARSPD_RATIO', ratio / 0.7**2)
+        self.wait_servo_channel_value(5, 1250, comparator=operator.gt, timeout=20)
+        self.set_parameter('SIM_ARSPD_RATIO', ratio / 0.3**2)
+        self.wait_statustext('Airspeed 1 reads low for the wing, not used', check_context=True, timeout=10)
+        self.delay_sim_time(25)
+        if self.statustext_in_collections('Airspeed 1 passes its checks again'):
+            raise NotAchievedException("a low sensor was taken back")
+        self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def PitotChecksSpareSensor(self):
+        '''PITOT_OPTIONS: without GPS a transition ends with a second sensor that is not used'''
+        self.fly_pitot_check_aircraft({'ARSPD2_TYPE': 100, 'ARSPD2_USE': 0, 'ARSPD2_PIN': 2, 'ARSPD2_RATIO': 2})
+        ratio = self.get_parameter('SIM_ARSPD_RATIO')
+        self.set_parameter('SIM_GPS1_ENABLE', 0)
+        self.delay_sim_time(20)
+        self.set_parameter('SIM_ARSPD_RATIO', ratio * 7)
+        self.wait_statustext('Airspeed 1 reads low for the wing, not used', check_context=True, timeout=20)
+        self.wait_statustext('Airspeed primary changed: 2', check_context=True, timeout=10)
+        self.delay_sim_time(20)
+        # the lift motors help again for a moment, now that the spare is the primary
+        self.set_parameter('Q_ASSIST_ALT', 1000)
+        self.delay_sim_time(8)
+        self.set_parameter('Q_ASSIST_ALT', 0)
+        self.delay_sim_time(20)
+        self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def PitotChecksSinkingAir(self):
+        '''PITOT_OPTIONS: a good airspeed sensor thrown out in sinking air is taken back'''
+        self.fly_pitot_check_aircraft()
+        # straight ahead: in a circle the turn soon hides a wrong wind estimate
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 60),
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 40000, 0, 150),
+        ])
+        self.set_current_waypoint(2)
+        self.delay_sim_time(60)
+        self.set_parameters({'SIM_WIND_DIR_Z': -90, 'SIM_WIND_SPD': 4})
+        self.delay_sim_time(30)
+        self.set_parameter('SIM_WIND_SPD', 0)
+        # sinking air this strong looks like a pitot that reads high
+        if self.statustext_in_collections('Airspeed 1 reads high for the wing, not used'):
+            self.wait_statustext('Airspeed 1 passes its checks again', check_context=True, timeout=90)
+        self.delay_sim_time(20)
+        self.assert_servo_channel_value(5, 1100, comparator=operator.lt)
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def assert_altitude_in_band(self, low, high):
+        alt = self.get_altitude(relative=True)
+        self.progress("altitude %.0f m" % alt)
+        if not low < alt < high:
+            raise NotAchievedException("altitude %.0f m outside %.0f to %.0f" % (alt, low, high))
+
     def MAV_CMD_NAV_TAKEOFF(self):
         '''test issuing takeoff command via mavlink'''
         self.change_mode('GUIDED')
@@ -3786,6 +4192,15 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.BackTransitionMinThrottle,
             self.TransitionAttitudeHold,
             self.TransitionLiftCheck,
+            self.PitotChecks,
+            self.PitotChecksNoGPS,
+            self.PitotChecksNoGPSNoDCM,
+            self.PitotChecksStall,
+            self.PitotChecksSinkingAir,
+            self.PitotChecksLowInSteps,
+            self.PitotChecksSpareSensor,
+            self.PitotChecksFrozenInHover,
+            self.PitotChecksArmInAir,
             self.MAV_CMD_NAV_TAKEOFF,
             self.Q_GUIDED_MODE,
             self.DCMClimbRate,

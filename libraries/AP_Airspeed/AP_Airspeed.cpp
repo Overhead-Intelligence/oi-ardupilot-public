@@ -988,7 +988,7 @@ bool AP_Airspeed::healthy(uint8_t i) const {
     if (!enabled(i)) {
         return false;
     }
-    bool ok = state[i].healthy && sensor[i] != nullptr;
+    bool ok = state[i].healthy && !state[i].vehicle_fault && sensor[i] != nullptr;
 #ifndef HAL_BUILD_AP_PERIPH
     // sanity check the offset parameter.  Zero is permitted if we are skipping calibration.
     const bool allowZeroOffset = (state[i].cal.state == CalibrationState::NOT_REQUIRED_ZERO_OFFSET) ||
