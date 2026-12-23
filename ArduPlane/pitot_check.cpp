@@ -12,6 +12,12 @@
 // the pitot reads low when the wing is this much further from the reading than
 // PITOT_WING_ERR: sinking air shows up on this side more than rising air on the other
 #define PITOT_WING_LOW_SCALE 1.25f
+// it also reads low when the wing's airspeed is this many times the reading
+#define PITOT_WING_LOW_RATIO 2.0f
+// how long the wing's airspeed from before the lift motors came on counts for that, ms
+#define PITOT_WING_LOW_RATIO_HOLD_MS 2500
+// and when the wing alone carries the aircraft at a reading below this part of its stall speed
+#define PITOT_WING_LOW_STALL_SCALE 0.7f
 // accuracy of the airspeed from the wing's angle and load, m/s
 #define PITOT_WING_EAS_ACCURACY 3.0f
 // it means little once the lift motors carry more than this part of the weight
@@ -24,6 +30,12 @@
 #define PITOT_WIND_MAX_DIFF 5.0f
 // wing-borne time before the frozen and wing checks start, s
 #define PITOT_WING_BORNE_S 4.0f
+// the EKF's attitude is not trusted alone until this long after it had neither GPS nor airspeed, ms
+#define PITOT_EKF_SETTLE_MS 60000
+// without either its pitch drifts up, by no more than about this in the simulator, deg
+#define PITOT_EKF_DRIFT_DEG 9.0f
+// both attitude estimates can then be off the same way until the lift motors have been off this long, s
+#define PITOT_LIFT_SETTLE_S 20.0f
 // the near-zero reading must be this recent when arming, ms
 #define PITOT_ZERO_WINDOW_MS (3 * 60 * 1000U)
 
@@ -47,7 +59,7 @@ const AP_Param::GroupInfo PitotCheck::var_info[] = {
 
     // @Param: WING_ERR
     // @DisplayName: Largest difference between the wing's angle and the airspeed reading
-    // @Description: With PITOT_OPTIONS bit 2, the largest difference, averaged over about 4 s, between the angle of attack measured from pitch and climb angle and the angle of attack the airspeed reading needs. A larger angle than the reading needs means the sensor reads high; 1.25 times this the other way means it reads low. A wing that stays past its stall angle with the lift motors off, at a reading above AIRSPEED_STALL, counts as a sensor that reads high. Not checked beyond 60 degrees of bank or 30 degrees of pitch. Rising and sinking air, and sideslip in turns, cause several degrees, so set it from the aircraft's own logs, above the largest PTCK.Dif of flights with a good sensor.
+    // @Description: With PITOT_OPTIONS bit 2, the largest difference, averaged over about 4 s, between the angle of attack measured from pitch and climb angle and the angle of attack the airspeed reading needs. A larger angle than the reading needs means the sensor reads high; 1.25 times this the other way means it reads low, as does a wing that carries the aircraft at more than twice the airspeed the reading shows, or at a reading below 0.7 times AIRSPEED_STALL with the lift motors off. A wing that stays past its stall angle with the lift motors off, at a reading above AIRSPEED_STALL, counts as a sensor that reads high. Not checked beyond 60 degrees of bank or 30 degrees of pitch. Rising and sinking air, and sideslip in turns, cause several degrees, so set it from the aircraft's own logs, above the largest PTCK.Dif of flights with a good sensor.
     // @Units: deg
     // @Range: 4 15
     // @Increment: 0.5
@@ -81,16 +93,30 @@ PitotCheck::PitotCheck()
 }
 
 /*
+  without GPS Plane::is_flying() has only the airspeed to go by, which may be
+  the reading that is wrong. A low one must not look like a landing and stop
+  the check that should find it
+ */
+void PitotCheck::update_flying()
+{
+    if (!hal.util->get_soft_armed() || AP::ins().is_still()) {
+        flying = false;
+    }
+    if (plane.is_flying()) {
+        flying = hal.util->get_soft_armed();
+    } else if (plane.gps.status() >= AP_GPS::GPS_OK_FIX_3D) {
+        flying = false;
+    }
+}
+
+/*
   who carries the aircraft. A pitot that reads low brings in the lift motors
   (Q_ASSIST_SPEED) within a second, so the checks must go on while they help,
   or the fault would hide itself and leave them running
  */
 PitotCheck::WingState PitotCheck::get_wing_state() const
 {
-    if (!plane.is_flying() || !hal.util->get_soft_armed() ||
-        // at larger banks pitch no longer tells the angle of attack, and
-        // steeper is a stall or an upset, where the climb angle is not known
-        fabsf(plane.ahrs.get_roll_deg()) > 60 || fabsf(plane.ahrs.get_pitch_deg()) > 30) {
+    if (!flying) {
         return WingState::NOT_FLYING;
     }
 #if HAL_QUADPLANE_ENABLED
@@ -150,15 +176,30 @@ void PitotCheck::update()
         return;
     }
 
+    update_flying();
+    // at larger banks pitch no longer tells the angle of attack, and steeper is
+    // a stall or an upset, where the climb angle is not known
+    steep = fabsf(plane.ahrs.get_roll_deg()) > 60 || fabsf(plane.ahrs.get_pitch_deg()) > 30;
     wing_state = get_wing_state();
     if (wing_state != WingState::NOT_FLYING) {
         wing_borne_s = MIN(wing_borne_s + dt, 1000.0f);
     } else {
         wing_borne_s = 0;
     }
-    if (wing_borne_s >= PITOT_WING_BORNE_S && lift_motor_load() < PITOT_WING_ALONE_MAX_LIFT) {
+    if (wing_borne_s >= PITOT_WING_BORNE_S && !steep && lift_motor_load() < PITOT_WING_ALONE_MAX_LIFT) {
         wing_alone_ms = MAX(now_ms, 1U);
     }
+    wing_only_s = wing_state == WingState::WING_ONLY ? MIN(wing_only_s + dt, 1000.0f) : 0;
+
+    // With neither GPS nor airspeed to correct it, the EKF's pitch drifts up by
+    // several degrees in a long turn
+    nav_filter_status ekf_status;
+    const bool have_status = plane.ahrs.get_filter_status(ekf_status);
+    ekf_attitude_ok = have_status && ekf_status.flags.attitude;
+    if (!plane.ahrs.have_inertial_nav() || (have_status && ekf_status.flags.const_pos_mode)) {
+        ekf_unsure_ms = MAX(now_ms, 1U);
+    }
+    ekf_sure = ekf_unsure_ms == 0 || now_ms - ekf_unsure_ms > PITOT_EKF_SETTLE_MS;
 
     for (uint8_t i=0; i<AIRSPEED_MAX_SENSORS; i++) {
         if (!plane.airspeed.enabled(i)) {
@@ -200,7 +241,7 @@ void PitotCheck::check_wind()
  */
 bool PitotCheck::wing_can_fly() const
 {
-    if (!sensor_out || wing_state != WingState::ASSISTED) {
+    if (!sensor_out || wing_state != WingState::ASSISTED || steep) {
         return false;
     }
     const uint32_t now_ms = AP_HAL::millis();
@@ -293,26 +334,41 @@ void PitotCheck::check_frozen(uint8_t i, uint32_t now_ms)
 void PitotCheck::check_wing(uint8_t i, float dt)
 {
     SensorState &s = state[i];
-    float vel_d;
     if (!option_is_set(Option::WING) || !is_positive(plane.aparm.airspeed_stall)) {
         s.wing.reset();
+        s.wing_dcm.reset();
         s.wing_bad_s = s.wing_good_s = 0;
         set_fault(i, FAULT_READS_HIGH | FAULT_READS_LOW, false);
         return;
     }
-    if (wing_borne_s < PITOT_WING_BORNE_S || !plane.ahrs.get_velocity_D(vel_d)) {
+    // with neither GPS nor airspeed the EKF's vertical velocity is off by up to
+    // a few m/s, which is several degrees. Its change of height is not
+    float vel_d;
+    const bool have_vel_d = ekf_sure ? plane.ahrs.get_velocity_D(vel_d) : plane.ahrs.get_vert_pos_rate_D(vel_d);
+    // roll and pitch from the EKF and from DCM. One of them is in use
+    const bool ekf_in_use = plane.ahrs.have_inertial_nav();
+    Vector2f ekf { plane.ahrs.get_roll_deg(), plane.ahrs.get_pitch_deg() };
+    Vector2f dcm = ekf;
+    Vector3f other;
+    const bool have_other = plane.ahrs.get_secondary_attitude(other) && (ekf_in_use || ekf_attitude_ok);
+    if (have_other) {
+        (ekf_in_use ? dcm : ekf) = Vector2f{float(degrees(other.x)), float(degrees(other.y))};
+    }
+    if (wing_borne_s < PITOT_WING_BORNE_S || steep || !have_vel_d ||
+        (!ekf_sure && ekf_in_use && !have_other)) {
         // the check cannot run now; keep any fault it found
         s.wing.reset();
+        s.wing_dcm.reset();
         s.wing_bad_s = s.wing_good_s = 0;
         return;
     }
 
-    const PitotWingModel::Input in {
+    PitotWingModel::Input in {
         dt : dt,
         eas : plane.airspeed.get_airspeed(i),
         eas2tas : plane.ahrs.get_EAS2TAS(),
-        pitch_deg : plane.ahrs.get_pitch_deg(),
-        roll_deg : plane.ahrs.get_roll_deg(),
+        pitch_deg : ekf.y,
+        roll_deg : ekf.x,
         climb_rate : -vel_d,
         load_factor : -plane.ahrs.get_accel().z / GRAVITY_MSS - lift_motor_load(),
         stall_speed : plane.aparm.airspeed_stall,
@@ -320,20 +376,60 @@ void PitotCheck::check_wing(uint8_t i, float dt)
         stall_range_deg : MAX(wing_range_deg.get(), 1.0f),
     };
     const float diff = s.wing.update(in);
+    in.pitch_deg = dcm.y;
+    in.roll_deg = dcm.x;
+    const float diff_dcm = s.wing_dcm.update(in);
     const float limit = MAX(wing_err_deg.get(), 1.0f);
 
-    if (lift_motor_load() < PITOT_WING_EAS_MAX_LIFT) {
+    const uint32_t now_ms = AP_HAL::millis();
+    const bool wing_tells = lift_motor_load() < PITOT_WING_EAS_MAX_LIFT;
+    if (wing_tells) {
         // at a small angle it can come out far too high
         s.wing_eas = MIN(s.wing.wing_eas, float(plane.aparm.airspeed_max.get()));
-        s.wing_eas_ms = MAX(AP_HAL::millis(), 1U);
+        s.wing_eas_ms = MAX(now_ms, 1U);
     }
+    // a low reading brings in the lift motors within a second. They unload the
+    // wing before the averaged difference has grown, so for a while the wing's
+    // airspeed from before they came on still counts. Its airspeed with the lift
+    // motors on does not count: in the recovery from a stall it comes out far
+    // too high
+    if (wing_state == WingState::WING_ONLY) {
+        s.wing_only_eas = s.wing_eas;
+        s.wing_only_ms = s.wing_eas_ms;
+    }
+    const bool low_airspeed = s.wing_only_ms != 0 && now_ms - s.wing_only_ms <= PITOT_WING_LOW_RATIO_HOLD_MS &&
+                              s.wing_only_eas > in.eas * PITOT_WING_LOW_RATIO;
 
     // with the lift motors helping, their share is only known roughly. A share
     // taken too large makes the pitot look high, so then only look for low
-    const bool high = diff > limit && wing_state == WingState::WING_ONLY && in.eas > in.stall_speed;
-    const bool low = diff < -limit * PITOT_WING_LOW_SCALE;
+    bool high = diff > limit && wing_state == WingState::WING_ONLY && in.eas > in.stall_speed;
+    // no wing carries the aircraft that far below its stall speed, at any angle.
+    // The rest needs the attitude, which can be too far off to show a low
+    // reading before the aircraft has dived into the ground
+    const bool below_stall = wing_state == WingState::WING_ONLY && in.eas < s.wing.stall_eas * PITOT_WING_LOW_STALL_SCALE;
+    const bool low = diff < -limit * PITOT_WING_LOW_SCALE || (low_airspeed && diff < 0) || below_stall;
+    float diff_good = diff;
+    if (!ekf_sure) {
+        // a pitch that has drifted up makes a good pitot look high, never low.
+        // So DCM's pitch has to say high too: by the full limit when the
+        // difference is just over it, by less the more of the drift the
+        // difference uses up, and not at all when it is larger than the drift.
+        // DCM does not drift, but is off for a while after the lift motors have
+        // run and while the reading is wrong. It also decides when the sensor
+        // is good again
+        const float drift_used = (diff - limit) / PITOT_EKF_DRIFT_DEG;
+        high = high && (drift_used > 1 ||
+                        (diff_dcm > limit * (1 - drift_used) && wing_only_s > PITOT_LIFT_SETTLE_S));
+        diff_good = diff_dcm;
+    }
     s.wing_bad_s = (high || low) ? s.wing_bad_s + dt : 0;
-    s.wing_good_s = fabsf(diff) < limit * 0.5f ? s.wing_good_s + dt : 0;
+    if (!wing_tells) {
+        // hardly any load on the wing, so it cannot show that the sensor is good
+    } else if (fabsf(diff_good) < limit * 0.5f && !low_airspeed && !below_stall) {
+        s.wing_good_s += dt;
+    } else {
+        s.wing_good_s = 0;
+    }
 
     if (s.wing_bad_s > PITOT_WING_BAD_S) {
         set_fault(i, high ? FAULT_READS_HIGH : FAULT_READS_LOW, true);
@@ -375,20 +471,24 @@ void PitotCheck::write_log(uint8_t i) const
     // @Field: TimeUS: Time since system startup
     // @Field: I: airspeed sensor instance
     // @Field: Aspd: airspeed reading
-    // @Field: AoA: angle of attack, from pitch and climb angle
+    // @Field: AoA: angle of attack, from the EKF's pitch and the climb angle
     // @Field: AExp: angle of attack the reading needs
     // @Field: Dif: AoA - AExp, averaged over 4 s; compared with PITOT_WING_ERR
+    // @Field: DifD: Dif with DCM's pitch instead of the EKF's. Counts as well while the EKF has neither GPS nor airspeed, and for 60 s after
     // @Field: AsW: airspeed from the wing's angle and load
+    // @Field: Lft: part of the weight the lift motors carry, from their throttle against the hover throttle
     // @Field: Flt: faults, bit 0 frozen, bit 1 reads high, bit 2 reads low
-    AP::logger().WriteStreaming("PTCK", "TimeUS,I,Aspd,AoA,AExp,Dif,AsW,Flt",
-                                "s#ndddn-", "F-------", "QBfffffB",
+    AP::logger().WriteStreaming("PTCK", "TimeUS,I,Aspd,AoA,AExp,Dif,DifD,AsW,Lft,Flt",
+                                "s#nddddn--", "F---------", "QBfffffffB",
                                 AP_HAL::micros64(),
                                 i,
                                 plane.airspeed.get_airspeed(i),
                                 state[i].wing.angle_deg,
                                 state[i].wing.expected_deg,
                                 state[i].wing.diff_deg,
+                                state[i].wing_dcm.diff_deg,
                                 state[i].wing.wing_eas,
+                                lift_motor_load(),
                                 state[i].faults);
 }
 #endif // HAL_LOGGING_ENABLED

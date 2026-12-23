@@ -59,7 +59,8 @@ private:
     AP_Float wing_range_deg;
 
     struct SensorState {
-        PitotWingModel wing;
+        PitotWingModel wing;          // with the EKF's attitude, or DCM's if there is no other
+        PitotWingModel wing_dcm;      // with DCM's attitude
         float last_raw_airspeed;
         float last_pressure;
         uint32_t last_change_ms;      // the reading last changed
@@ -69,12 +70,20 @@ private:
         float wing_good_s;            // how long it has agreed again
         float wing_eas;               // airspeed of the wing when it last carried most of the weight
         uint32_t wing_eas_ms;         // when that was, 0 for never
+        float wing_only_eas;          // airspeed of the wing when the lift motors were last off
+        uint32_t wing_only_ms;        // when that was, 0 for never
         uint8_t faults;
     } state[AIRSPEED_MAX_SENSORS];
 
     uint32_t last_update_ms;
+    bool flying;
+    bool steep;                       // the attitude is beyond what the wing check can use
     float wing_borne_s;               // how long the wing has carried the aircraft
     uint32_t wing_alone_ms;           // when the wing last carried it almost alone, 0 for never
+    float wing_only_s;                // how long the lift motors have been off in wing-borne flight
+    uint32_t ekf_unsure_ms;           // when the EKF was last not in use or had nothing to correct its attitude with, 0 for never
+    bool ekf_sure;                    // its attitude can be trusted alone
+    bool ekf_attitude_ok;             // it has an attitude at all
     bool sensor_out;                  // the primary sensor is not used because of a fault
 
     enum class WingState : uint8_t {
@@ -83,6 +92,7 @@ private:
         ASSISTED,     // the lift motors came on to help in wing-borne flight
     } wing_state;
 
+    void update_flying();
     WingState get_wing_state() const;
     float lift_motor_load() const;
     void check_ground(uint8_t i, uint32_t now_ms);

@@ -78,6 +78,7 @@ public:
         mean_load += alpha * (in.load_factor - mean_load);
         const float angle = fminf(fmaxf(mean_lift_angle_deg, MIN_LIFT_ANGLE_DEG), MAX_LIFT_ANGLE_SCALE * in.stall_range_deg);
         wing_eas = in.stall_speed * sqrtf(fmaxf(mean_load, 0.1f) * in.stall_range_deg / angle);
+        stall_eas = in.stall_speed * sqrtf(fminf(fmaxf(mean_load, 0.0f), 1.0f));
         return diff_deg;
     }
 
@@ -86,6 +87,7 @@ public:
     float lift_fraction = 0;  // of the most lift the wing can make, from the reading
     float diff_deg = 0;       // filtered angle_deg - expected_deg
     float wing_eas = 0;       // airspeed from the wing's angle and load, m/s EAS, filtered. Good to about 3 m/s
+    float stall_eas = 0;      // stall speed at this load, or at 1 g if it is larger, m/s EAS, filtered. Needs no attitude
 
 private:
     // angle of attack from the pitch angle and the climb angle at this airspeed
