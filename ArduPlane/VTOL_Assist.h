@@ -52,6 +52,7 @@ public:
     bool in_speed_assist() const { return speed_assist; }
     bool in_alt_assist() const { return alt_error.is_active(); }
     bool in_angle_assist() const { return angle_error.is_active(); }
+    bool in_stall_assist() const { return stall_assist; }
 
     // check if we are in VTOL recovery
     bool check_VTOL_recovery(void);
@@ -87,6 +88,9 @@ private:
     // Force assist has no hysteresis, speed assist only has it with the SPEED_DELAY option
     bool force_assist;
     bool speed_assist;
+
+    // a wing has dropped and STALL_RECOVERY asks for the lift motors, no hysteresis
+    bool stall_assist;
 
     // Reference to access quadplane
     QuadPlane& quadplane;

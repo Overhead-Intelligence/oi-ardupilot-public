@@ -300,6 +300,21 @@ float AP_PitchController::get_servo_out(int32_t angle_err, float scaler, bool di
         desired_rate *= (1 - roll_prop);
     }
 
+    // see set_rate_limit_down()
+    if (desired_rate < rate_limit_down) {
+        desired_rate = rate_limit_down;
+    }
+    rate_limit_down = -INFINITY;
+
+    // see set_rate_limit_up()
+    if (gains.rmax_neg && rate_limit_up < -gains.rmax_neg) {
+        rate_limit_up = -gains.rmax_neg;
+    }
+    if (desired_rate > rate_limit_up) {
+        desired_rate = rate_limit_up;
+    }
+    rate_limit_up = INFINITY;
+
     return _get_rate_out(desired_rate, scaler, disable_integrator, aspeed, ground_mode);
 }
 
