@@ -2763,6 +2763,55 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
+    def fly_pitot_check_aircraft(self, extra=None):
+        # a wing that stalls at 18 m/s, in a wide circle at 150 m, with GPS
+        self.customise_SITL_commandline(
+            [],
+            model="quadplane:@ROMFS/models/quadplane-stall18.json",
+            defaults_filepath=self.model_defaults_filepath("quadplane"),
+            wipe=True)
+        self.set_parameters({
+            'PITOT_OPTIONS': 7,
+            'AIRSPEED_STALL': 18,
+            'AIRSPEED_MIN': 19,
+            'AIRSPEED_CRUISE': 23,
+            'AIRSPEED_MAX': 30,
+            'ROLL_LIMIT_DEG': 34,
+            'Q_ASSIST_SPEED': 18.5,
+            'ARSPD_OPTIONS': 0,
+            'WP_LOITER_RAD': 300,
+            'INS_STILL_THRESH': 0,
+        })
+        if extra is not None:
+            self.set_parameters(extra)
+            self.reboot_sitl()
+        self.context_collect('STATUSTEXT')
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 60),
+            (mavutil.mavlink.MAV_CMD_NAV_LOITER_UNLIM, 300, 0, 150),
+        ])
+        self.change_mode('AUTO')
+        self.wait_ready_to_arm()
+        self.arm_vehicle()
+        self.wait_altitude(145, 155, relative=True, timeout=300)
+        self.delay_sim_time(20)
+
+    def PitotChecksArmInAir(self):
+        '''PITOT_OPTIONS: the check before arming lets the aircraft arm again in the air'''
+        self.fly_pitot_check_aircraft()
+        self.change_mode('FBWA')
+        self.disarm_vehicle(force=True)
+        self.delay_sim_time(2)
+        self.arm_vehicle()
+        self.start_subtest("On the ground it asks for a new near-zero reading")
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+        self.delay_sim_time(20)  # the calibration at boot
+        self.set_parameter('SIM_ARSPD_FAIL', 19)
+        self.delay_sim_time(200)
+        self.assert_prearm_failure('at rest, check pitot', other_prearm_failures_fatal=False)
+        self.set_parameter('SIM_ARSPD_FAIL', 0)
+
     def assert_altitude_in_band(self, low, high):
         alt = self.get_altitude(relative=True)
         self.progress("altitude %.0f m" % alt)
@@ -4048,6 +4097,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.PitotChecksNoGPS,
             self.PitotChecksNoGPSNoDCM,
             self.PitotChecksStall,
+            self.PitotChecksArmInAir,
             self.MAV_CMD_NAV_TAKEOFF,
             self.Q_GUIDED_MODE,
             self.DCMClimbRate,

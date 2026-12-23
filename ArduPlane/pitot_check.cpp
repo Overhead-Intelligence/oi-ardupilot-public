@@ -38,6 +38,9 @@
 #define PITOT_LIFT_SETTLE_S 20.0f
 // the near-zero reading must be this recent when arming, ms
 #define PITOT_ZERO_WINDOW_MS (3 * 60 * 1000U)
+// arming again this soon after flying needs no near-zero reading: the
+// aircraft may have been disarmed in the air, ms
+#define PITOT_REARM_MS 30000
 
 const AP_Param::GroupInfo PitotCheck::var_info[] = {
 
@@ -177,6 +180,9 @@ void PitotCheck::update()
     }
 
     update_flying();
+    if (flying) {
+        last_flying_ms = MAX(now_ms, 1U);
+    }
     // at larger banks pitch no longer tells the angle of attack, and steeper is
     // a stall or an upset, where the climb angle is not known
     steep = fabsf(plane.ahrs.get_roll_deg()) > 60 || fabsf(plane.ahrs.get_pitch_deg()) > 30;
@@ -286,6 +292,9 @@ bool PitotCheck::pre_arm_check(char *buffer, uint8_t buflen) const
         return true;
     }
     const uint32_t now_ms = AP_HAL::millis();
+    if (last_flying_ms != 0 && now_ms - last_flying_ms < PITOT_REARM_MS) {
+        return true;
+    }
     for (uint8_t i=0; i<AIRSPEED_MAX_SENSORS; i++) {
         if (!plane.airspeed.enabled(i) || !plane.airspeed.use(i)) {
             continue;

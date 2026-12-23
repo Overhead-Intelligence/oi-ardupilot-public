@@ -77,6 +77,7 @@ private:
 
     uint32_t last_update_ms;
     bool flying;
+    uint32_t last_flying_ms;          // last armed and flying, 0 for never
     bool steep;                       // the attitude is beyond what the wing check can use
     float wing_borne_s;               // how long the wing has carried the aircraft
     uint32_t wing_alone_ms;           // when the wing last carried it almost alone, 0 for never
