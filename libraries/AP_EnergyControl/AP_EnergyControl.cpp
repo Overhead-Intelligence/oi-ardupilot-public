@@ -23,6 +23,7 @@
 
 // C++11 needs this where the value is taken by reference, as in MIN()
 constexpr float AP_EnergyControl::throttle_quick_tc;
+constexpr float AP_EnergyControl::wing_lift_angle;
 
 const AP_Param::GroupInfo AP_EnergyControl::var_info[] = {
 
@@ -661,6 +662,14 @@ float AP_EnergyControl::gain_in_swing(float dt, bool restart)
   wing has lift in hand. When it gets smaller that counts at once: a stalled wing
   shows too much of it, never too little.
 
+  More than 15 degrees of it is a stall, if it lasts: gusts show as much for a
+  second or so. The speed over the ground has to show it too, as any dive looks
+  like a stall to an airspeed that reads too low. The wing may stall earlier than
+  thought, and then the limit above would hold it in the stall. So from then on
+  the nose goes no further above the path than in level cruise, where any wing
+  flies. That ends when it's down there, or when the wing lifts less than a
+  stalled one does: it flies, and what is left of the angle is sinking air.
+
   In a steep fall the limit is below the lower pitch limit. Held up there the
   wing would stay stalled, so then the nose goes below it, and further for as
   long as it doesn't follow. But by a wrong airspeed that would be a dive without
@@ -671,6 +680,7 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
     const bool wing_known = _wing.learned_s >= wing_learn_min_s;
     if (!aparm.stall_prevention || blind() || !(wing_known || _have_speed) || _ahrs.cos_roll() <= wing_min_cos_roll) {
         _sinking = 0.0f;
+        _stall = {};
         return hi;
     }
     // that may be set a little too low
@@ -679,11 +689,36 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
     const float cos_roll = constrain_float(_ahrs.cos_roll(), 0.5f, 1.0f);
     const float pitch = _ahrs.get_pitch_rad();
     const float most = wing_lift_angle * sq(cruise / _TAS_level_low);
+    const float safe = MIN(wing_lift_angle, 0.9f * most);
+
+    // the path over the ground, less the wind. In a steep fall through sinking
+    // air the airspeed shows too steep a path
+    Vector3f vel;
+    const bool fall_known = _pitch_sure && is_positive(_wind_s) && _ahrs.get_velocity_NED(vel);
+    const float along = fall_known ? MAX((vel - _wind).xy().length(), 5.0f) : speed;
 
     const float takes = wing_lift_angle * _load * sq(cruise / speed);
     const float angle = (pitch - asinf(constrain_float((_climb + _sinking) / speed, -0.95f, 0.95f))) / cos_roll - zero;
     float shown = constrain_float(speed * sinf(pitch - (zero + takes) * cos_roll) - _climb, 0.0f, 12.0f);
-    _most_lift_s = takes > 0.9f * most ? 8.0f : MAX(_most_lift_s - dt, 0.0f);
+    const float above = fall_known ? MIN(angle, (pitch - atan2f(_climb, along)) / cos_roll - zero) : angle;
+    const float over = above - MAX(most, takes + radians(15));
+    if (_stall.now) {
+        if (above < 1.1f * safe || takes < 0.08f * most) {
+            _stall = {};
+            _most_lift_s = 0.0f;
+            _sinking = _have_speed && wing_known ? shown : 0.0f;
+        }
+    } else if (_have_speed && (wing_known || is_positive(_most_lift_s)) && is_positive(over)) {
+        _stall.sign_s += dt;
+        _stall.sign_sum += over * dt;
+        if (_stall.sign_s > 1.5f || _stall.sign_sum > radians(5)) {
+            _stall.now = true;
+            _sinking = 0.0f;
+        }
+    } else {
+        _stall = {};
+    }
+    _most_lift_s = _stall.now || takes > 0.9f * most ? 8.0f : MAX(_most_lift_s - dt, 0.0f);
     float tc = 0.2f;
     if (!_have_speed || !wing_known || (shown > _sinking && (angle > 0.9f * most || is_positive(_most_lift_s)))) {
         shown = 0.0f;
@@ -693,19 +728,19 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
     }
     _sinking += (shown - _sinking) * dt / (dt + tc);
 
+    const float reach = _stall.now ? safe : most;
     float path = asinf(constrain_float(_climb / speed, -0.9f, 0.9f));
     float lowest = lo;
-    Vector3f vel;
-    if (_pitch_sure && is_positive(_wind_s) && _ahrs.get_velocity_NED(vel)) {
-        const float fall = atan2f(_climb + _sinking, MAX((vel - _wind).xy().length(), 5.0f));
+    if (fall_known) {
+        const float fall = atan2f(_climb + _sinking, along);
         if (!_have_speed) {
             path = MAX(path, fall);
         }
-        lowest = constrain_float(fall + (zero + most) * cos_roll - _pitch_trim, -1.0f, lo);
+        lowest = constrain_float(fall + (zero + reach) * cos_roll - _pitch_trim, -1.0f, lo);
     }
     const float in_hand = MAX(most - wing_lift_angle * sq(cruise / speed) / cos_roll, 0.0f);
-    const float allowed = MIN(1.5f * in_hand, 3.0f / speed) * linear_interpolate(0.0f, 1.0f, path, radians(-40), radians(-30));
-    float top = constrain_float(path + (zero + most + MAX(allowed, _sinking / speed)) * cos_roll - _pitch_trim, lowest, hi);
+    const float allowed = _stall.now ? 0.0f : MIN(1.5f * in_hand, 3.0f / speed) * linear_interpolate(0.0f, 1.0f, path, radians(-40), radians(-30));
+    float top = constrain_float(path + (zero + reach + MAX(allowed, _sinking / speed)) * cos_roll - _pitch_trim, lowest, hi);
     if (top < lo) {
         top = MAX(top - constrain_float(pitch - _pitch_trim - top, 0.0f, lo - top), -1.0f);
     }
@@ -918,6 +953,7 @@ void AP_EnergyControl::update(float hgt_dem, float EAS_dem, float load_factor, f
         dt = 0.02f;
         _need_reset = false;
         _sinking = 0.0f;
+        _stall = {};
         _energy_lost = 0.0f;
     }
     dt = MAX(dt, 0.001f);
@@ -989,7 +1025,8 @@ void AP_EnergyControl::write_log(uint64_t now) const
                                 double(_energy_height), double(_throttle_I), double(_effect), double(_pitch_I),
                                 uint8_t((_have_path ? uint8_t(Status::PLANNED_PATH) : 0) | (_have_speed ? uint8_t(Status::AIRSPEED) : 0) |
                                         (full_climb() ? uint8_t(Status::FULL_CLIMB) : 0) | (_wing_limit ? uint8_t(Status::WING_LIMIT) : 0) |
-                                        (_pitch_sure ? 0 : uint8_t(Status::PITCH_UNSURE)) | (is_positive(_swing_s) ? uint8_t(Status::PITCH_SWINGS) : 0)));
+                                        (_pitch_sure ? 0 : uint8_t(Status::PITCH_UNSURE)) | (is_positive(_swing_s) ? uint8_t(Status::PITCH_SWINGS) : 0) |
+                                        (_stall.now ? uint8_t(Status::WING_STALLED) : 0)));
 }
 #endif  // HAL_LOGGING_ENABLED
 

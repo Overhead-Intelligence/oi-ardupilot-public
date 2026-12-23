@@ -98,6 +98,7 @@ public:
         WING_LIMIT   = 1U << 3,     // the nose is held down so that the wing doesn't stall
         PITCH_UNSURE = 1U << 4,     // the navigation filter has only the airspeed to go by
         PITCH_SWINGS = 1U << 5,     // the pitch swings, so it's driven less
+        WING_STALLED = 1U << 6,     // the wing lifts far less than its angle should, so the nose goes down
     };
 
 private:
@@ -217,6 +218,11 @@ private:
     bool _wing_limit;               // no higher nose, as the wing would stall
     float _sinking;                 // how fast the air sinks, by the angle that the lift doesn't explain, m/s
     float _most_lift_s;             // time until that is believed again, as the wing had nearly its most lift, s
+    struct {
+        float sign_s;               // how long that angle has been so large that the wing may have stalled, s
+        float sign_sum;             // by how much, added up over that time, rad s
+        bool now;                   // it lasted, so the wing has stalled
+    } _stall;
     float _throttle_I, _throttle_dem, _throttle_lpf;
     // when nothing is urgent throttle is smoothed over this time, else errors
     // are taken out within no more than this
