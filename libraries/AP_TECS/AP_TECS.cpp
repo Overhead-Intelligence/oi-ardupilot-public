@@ -555,6 +555,42 @@ void AP_TECS::_update_speed_demand(void)
     _TAS_dem_adj = constrain_float(_TAS_dem_adj, _TASmin, _TASmax);
 }
 
+/*
+  the height demand is on a path that was planned within the climb and sink
+  rates, with its climb rate. Join it at a limited rate, then follow it exactly
+ */
+void AP_TECS::_follow_height_path(void)
+{
+    const float path = _hgt_dem_in_raw;
+    float rate = constrain_float(_path_climb_rate, -_sink_rate_limit, _climb_rate_limit);
+
+    // close what is left between the demand and the path, with what the
+    // path leaves of the climb and sink rates and no faster than half of them
+    const float gap = _hgt_dem + rate * _DT - path;
+    const float tc = MAX(_hgt_dem_tconst.get(), _DT);
+    rate += constrain_float(-gap / tc,
+                            MAX(-0.5f * _sink_rate_limit, -_sink_rate_limit - rate),
+                            MIN(0.5f * _climb_rate_limit, _climb_rate_limit - rate));
+    _hgt_dem += rate * _DT;
+
+    // when it can't keep up, don't let the demand run far ahead
+    const float ahead = 10.0f;
+    if (_pitch_dem_unc > _PITCHmaxf || _thr_clip_status == clipStatus::MAX) {
+        _hgt_dem = MIN(_hgt_dem, MAX(_height + ahead, _hgt_dem_prev));
+    } else if (_pitch_dem_unc < _PITCHminf || _thr_clip_status == clipStatus::MIN) {
+        _hgt_dem = MAX(_hgt_dem, MIN(_height - ahead, _hgt_dem_prev));
+    }
+    _hgt_rate_dem = rate;
+    _sink_fraction = constrain_float(-rate / MAX(_sink_rate_limit, 0.1f), 0.0f, 1.0f);
+
+    // the filter carries on from here when the path ends
+    _hgt_dem_in = _hgt_dem_in_prev = _hgt_dem_rate_ltd = _hgt_dem;
+    _hgt_dem_lpf = _hgt_dem;
+    _hgt_dem_prev = _hgt_dem;
+    _post_TO_hgt_offset = 0.0f;
+    _max_climb_scaler = _max_sink_scaler = 1.0f;
+}
+
 void AP_TECS::_update_height_demand(void)
 {
     _climb_rate_limit = _maxClimbRate * _max_climb_scaler;
@@ -568,6 +604,13 @@ void AP_TECS::_update_height_demand(void)
         _sink_rate_limit = _maxSinkRate_approach;
     }
 
+
+    _on_path = _path_requested && !_flags.is_doing_auto_land;
+    _path_requested = false;
+    if (_on_path) {
+        _follow_height_path();
+        return;
+    }
 
     if (!_landing.is_flaring()) {
         // Apply 2 point moving average to demanded height
@@ -768,7 +811,12 @@ void AP_TECS::_update_throttle_with_airspeed(void)
 
     // Calculate total energy error
     _STE_error = constrain_float((_SPE_dem - _SPE_est), SPE_err_min, SPE_err_max) + _SKE_dem - _SKE_est;
-    float STEdot_dem = constrain_float((_SPEdot_dem + _SKEdot_dem), _STEdot_min, _STEdot_max);
+    float STEdot_dem = _SPEdot_dem + _SKEdot_dem;
+    if (_on_path) {
+        // power for the climb when it's planned, not once the aircraft is low
+        STEdot_dem += _path_climb_rate_ahead * GRAVITY_MSS;
+    }
+    STEdot_dem = constrain_float(STEdot_dem, _STEdot_min, _STEdot_max);
     float STEdot_error = STEdot_dem - _SPEdot - _SKEdot;
 
     // Apply 0.5 second first order filter to STEdot_error
@@ -1057,6 +1105,13 @@ void AP_TECS::_update_pitch(void)
 
     // track demanded height using the specified time constant
     float SEBdot_dem = _hgt_rate_dem * GRAVITY_MSS * SPE_weighting + SEB_error / timeConstant();
+    if (_on_path) {
+        // lead by the time that pitch takes, and hold the path more tightly
+        // than TECS_TIME_CONST does. The balance with speed stays as it is
+        SEBdot_dem += (_path_climb_rate_ahead - _path_climb_rate) * GRAVITY_MSS * SPE_weighting;
+        const float tc = constrain_float(_path_time_constant, 1.0f, timeConstant());
+        SEBdot_dem += (_SPE_dem - _SPE_est) * SPE_weighting * (1.0f / tc - 1.0f / timeConstant());
+    }
     const float SEBdot_dem_min = - _maxSinkRate * GRAVITY_MSS;
     const float SEBdot_dem_max = _maxClimbRate * GRAVITY_MSS;
     if (SEBdot_dem < SEBdot_dem_min) {

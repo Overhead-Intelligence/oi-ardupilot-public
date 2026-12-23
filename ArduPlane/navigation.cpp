@@ -106,6 +106,23 @@ void Plane::navigate()
     // update total loiter angle
     loiter_angle_update();
 
+#if AP_PATHCONTROL_ENABLED
+    // takeoffs, landings and VTOL flight stay with L1
+    bool path_allowed = flight_stage == AP_FixedWing::FlightStage::NORMAL;
+#if HAL_QUADPLANE_ENABLED
+    path_allowed &= !quadplane.in_vtol_mode() && !quadplane.in_assisted_flight() && !quadplane.in_frwd_transition();
+#endif
+    // a pitot that reads low in a turn must not take away the bank of that
+    // turn. Not soon after a transition or takeoff: the wind estimate can
+    // still be several m/s out, just when the aircraft is slow
+    const uint32_t now_ms = AP_HAL::millis();
+    if (!path_allowed) {
+        path_not_allowed_ms = now_ms;
+    }
+    path_controller.set_stall_margin(stall_margin_airspeed(now_ms - path_not_allowed_ms > 15000), is_positive(aparm.airspeed_stall) ? aparm.airspeed_stall.get() : aparm.airspeed_min / 1.05f);
+    path_controller.set_limits(path_allowed, roll_limit_cd * 0.01f, rollController.get_rate_max());
+#endif
+
     // control mode specific updates to navigation demands
     // ---------------------------------------------------
     control_mode->navigate();
