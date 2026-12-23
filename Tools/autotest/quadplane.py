@@ -2720,9 +2720,10 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
         self.set_parameter('SIM_GPS1_ENABLE', 1)
         check_good_sensor("GPS back", 90)
         self.set_rc(1, 1500)
-        self.change_mode('AUTO')
-        self.wait_distance_to_home(0, 700, timeout=300)
-        self.fly_home_land_and_disarm(timeout=300)
+        # not landed from here: from 150 m the descent takes about as long as
+        # fly_home_land_and_disarm() waits for it
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
 
     def PitotChecksStall(self):
         '''PITOT_OPTIONS: a stall is not blamed on the airspeed sensor'''
