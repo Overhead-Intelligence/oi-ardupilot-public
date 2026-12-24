@@ -1224,7 +1224,36 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.set_parameter("SIM_ARSPD_FAIL", 1)
         self.delay_sim_time(3)
         self.set_parameter("TRIM_THROTTLE", trim)
-        check(60, -20, 20, slowest_allowed=self.get_parameter("AIRSPEED_CRUISE") - 4)
+        slowest_allowed = self.get_parameter("AIRSPEED_CRUISE") - 2
+        check(60, -20, 20, slowest_allowed=slowest_allowed)
+
+        # what was learned must not be lost either
+        self.start_subtest("TRIM_THROTTLE too low, and raised without airspeed")
+        self.set_parameters({
+            "SIM_ARSPD_FAIL": 0,
+            "SIM_GPS1_ENABLE": 1,
+            "AHRS_EKF_TYPE": 3,
+        })
+        self.wait_statustext("Energy: airspeed used again", timeout=180)
+        self.delay_sim_time(10)
+        too_low = trim - 25
+        self.set_parameter("TRIM_THROTTLE", too_low)
+        self.delay_sim_time(20)
+        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.delay_sim_time(5)
+        self.set_parameters({
+            "AHRS_EKF_TYPE": 0,
+            "SIM_ARSPD_FAIL": 1,
+        })
+        self.delay_sim_time(3)
+        self.set_parameter("TRIM_THROTTLE", too_low + 5)
+        check(60, -20, 20, slowest_allowed=slowest_allowed)
+
+        self.start_subtest("TRIM_THROTTLE raised further, and set back")
+        self.set_parameter("TRIM_THROTTLE", trim)
+        self.delay_sim_time(10)
+        self.set_parameter("TRIM_THROTTLE", too_low)
+        check(60, -20, 20, slowest_allowed=slowest_allowed)
 
         # it's kilometres from home by now
         self.disarm_vehicle(force=True)
