@@ -162,13 +162,51 @@ float AP_EnergyControl::climb_per_throttle() const
  */
 bool AP_EnergyControl::pitch_is_sure() const
 {
-    nav_filter_status status;
-    if (_ahrs.get_filter_status(status)) {
-        return status.flags.horiz_pos_rel && !status.flags.dead_reckoning && !status.flags.const_pos_mode;
-    }
-    // DCM corrects it by GPS
+    // DCM has no velocity either without GPS, and no status
     Vector3f vel;
-    return _ahrs.get_velocity_NED(vel);
+    nav_filter_status status;
+    return _ahrs.get_velocity_NED(vel) &&
+           (!_ahrs.get_filter_status(status) ||
+            (status.flags.horiz_pos_rel && !status.flags.dead_reckoning && !status.flags.const_pos_mode));
+}
+
+/*
+  The climb rate is that of the navigation filter, as in TECS. DCM without GPS
+  has none. TECS then works it out from the barometer and the accelerometers and
+  follows the barometer within a third of a second. So a jump of the pressure
+  looks like a fall, and like a stalled wing, for which the nose would go far
+  down. A real fall shows in the accelerometers too. So here they count for the
+  first seconds and the barometer only corrects them slowly: when it jumps by
+  10 m the climb rate is off by 4 m/s at most.
+
+  Taking over without a climb rate it has to find that first, so then it's as
+  quick as in TECS for two seconds. TECS's own is no use for that: it may begin
+  with the height of long ago, and be off by hundreds of m/s.
+ */
+void AP_EnergyControl::update_climb_rate(float dt, bool restart)
+{
+    Vector3f vel;
+    if (_ahrs.get_velocity_NED(vel)) {
+        _climb = _tecs.get_climb_rate();
+        _climb_filter = {};
+        return;
+    }
+    if (restart) {
+        _climb = 0.0f;
+        _climb_filter = {};
+        _climb_filter.quick_s = 2.0f;
+    }
+    if (!_climb_filter.running) {
+        _climb_filter.running = true;
+        _climb_filter.height = _height;
+    }
+    // the same filter as in TECS, with all three poles at omega
+    const float omega = is_positive(_climb_filter.quick_s) ? 3.0f : 0.5f;
+    _climb_filter.quick_s = MAX(_climb_filter.quick_s - dt, 0.0f);
+    const float err = _height - _climb_filter.height;
+    _climb_filter.bias += err * omega * sq(omega) * dt;
+    _climb += (_climb_filter.bias - (_ahrs.get_accel_ef().z + GRAVITY_MSS) + 3.0f * sq(omega) * err) * dt;
+    _climb_filter.height += (_climb + 3.0f * omega * err) * dt;
 }
 
 /*
@@ -180,6 +218,8 @@ bool AP_EnergyControl::pitch_is_sure() const
  */
 void AP_EnergyControl::update_speed(float dt, bool restart)
 {
+    // the angle of the wing shows nothing until the climb rate is known
+    restart |= is_positive(_climb_filter.quick_s);
     _vdot = _tecs.get_VXdot();
 
     const float load = -_ahrs.get_accel().z / GRAVITY_MSS;
@@ -675,11 +715,11 @@ float AP_EnergyControl::gain_in_swing(float dt, bool restart)
 
   In a steep fall the limit is below the lower pitch limit. Held up there the
   wing would stay stalled, so then the nose goes below it, and further for as
-  long as it doesn't follow. But by a wrong airspeed that would be a dive without
-  end, so only if the speed over the ground shows the same path. Without GPS
-  nothing shows that, so then only once the wing counts as stalled, and for 5 s
-  after: an airspeed that reads too low makes the wing seem to need so much angle
-  that it never does.
+  long as it doesn't follow, down to 57 degrees at most. But by a wrong airspeed
+  that would be a dive without end, so only if the speed over the ground shows the
+  same path. Without GPS nothing shows that, so then only once the wing counts as
+  stalled, and for 5 s after: an airspeed that reads too low makes the wing seem
+  to need so much angle that it never does.
  */
 float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
 {
@@ -964,6 +1004,7 @@ void AP_EnergyControl::offset_altitude(float alt_offset)
 {
     _ref_height -= alt_offset;
     _energy_height -= alt_offset;
+    _climb_filter.height -= alt_offset;
     _hgt_dem_last -= alt_offset;
 }
 
@@ -984,9 +1025,8 @@ void AP_EnergyControl::update(float hgt_dem, float EAS_dem, float load_factor, f
     }
     dt = MAX(dt, 0.001f);
 
-    // the same height and climb rate as TECS uses, with its fallbacks
     _height = _tecs.get_height();
-    _climb = _tecs.get_climb_rate();
+    update_climb_rate(dt, restart);
 
     update_speed(dt, restart);
     update_limits(EAS_dem, load_factor, throttle_now, dt, restart);
@@ -995,7 +1035,7 @@ void AP_EnergyControl::update(float hgt_dem, float EAS_dem, float load_factor, f
     update_throttle(throttle_now, dt, restart);
 
     // a bad value from a sensor must not stay in the states
-    if (!isfinite(_pitch_I + _ref_height + _ref_climb + _dem_rate + _energy_climb + _throttle_lpf + _throttle_calm + _load + _energy_lost + _sinking) ||
+    if (!isfinite(_pitch_I + _ref_height + _ref_climb + _dem_rate + _energy_climb + _throttle_lpf + _throttle_calm + _load + _energy_lost + _sinking + _climb_filter.height) ||
         !isfinite(_slow.speed + _slow.bias + _mid.speed + _mid.bias + _fast.speed + _fast.bias)) {
         _need_reset = true;
     }

@@ -124,6 +124,7 @@ private:
     AP_Float _thr_learn;
 
     bool pitch_is_sure() const;
+    void update_climb_rate(float dt, bool restart);
     void update_speed(float dt, bool restart);
     bool sensor_blocked(float sensor, float raw, float dt, bool restart, bool back);
     void update_wing_speed(float load, float sensor, float dt, bool restart);
@@ -158,6 +159,13 @@ private:
 
     // measurements
     float _height, _climb, _vdot, _load;
+    // for the climb rate while the navigation filter gives no velocity
+    struct {
+        bool running;
+        float height;       // m
+        float bias;         // m/s/s
+        float quick_s;      // for how long it still follows the barometer quickly, s
+    } _climb_filter;
     SpeedFilter _slow, _mid, _fast;
 
     // airspeed from the angle of the wing, for when the sensor is out
