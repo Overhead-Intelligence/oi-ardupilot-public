@@ -912,11 +912,16 @@ void AP_EnergyControl::update_throttle(float throttle_now, float dt, bool restar
     const float faster = powf(constrain_float(_TAS_dem / MAX(_cruise * _ahrs.get_EAS2TAS(), 3.0f), 0.5f, 1.5f), 1.5f);
     const float level_speed = level_TAS_dem();
     // the throttle that has been learned stays right when the parameter changes.
-    // Without a speed nothing would show that, so then the parameter counts
-    if (_have_speed && is_positive(_throttle_trim) && !is_equal(trim, _throttle_trim)) {
-        const float change = _throttle_trim - trim;
-        _throttle_I = constrain_float(_throttle_I + change, -0.5f * trim, 0.4f);
-        _throttle_I_known += change;
+    // Without a speed nothing would show that, so then the parameter counts, and
+    // what was learned before doesn't
+    if (is_positive(_throttle_trim) && !is_equal(trim, _throttle_trim)) {
+        if (_have_speed) {
+            _throttle_I += _throttle_trim - trim;
+            _throttle_I_known += _throttle_trim - trim;
+        } else {
+            _throttle_I = _throttle_I_known = 0.0f;
+            _known_s = 0.0f;
+        }
     }
     _throttle_trim = trim;
     if (restart) {
@@ -973,7 +978,8 @@ void AP_EnergyControl::update_throttle(float throttle_now, float dt, bool restar
             _throttle_I += (_throttle_I_known - _throttle_I) * dt / 3.0f;
         }
     }
-    _throttle_I = constrain_float(_throttle_I + miss * level * dt / MAX(_level_s, 5.0f), -0.5f * trim, 0.4f);
+    // beyond these limits only after TRIM_THROTTLE was changed, and then no further
+    _throttle_I = constrain_float(_throttle_I + miss * level * dt / MAX(_level_s, 5.0f), MIN(-0.5f * trim, _throttle_I), MAX(0.4f, _throttle_I));
     // a wrong level throttle looks like a wrong effect, so that comes second
     if (is_positive(_thr_learn) && _level_s >= MIN(15.0f, MAX(_thr_i, 5.0f))) {
         _effect = constrain_float(_effect + effort * miss * climb_per_throttle() * dt / MAX(_thr_learn, 10.0f), 0.5f, 2.0f);
