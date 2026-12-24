@@ -1072,6 +1072,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         # what the pilot leaves behind must not be carried on
         self.start_subtest("taking over from a dive")
+        self.set_parameter("PTCH_LIM_MIN_DEG", -30)  # less PTCH_TRIM_DEG
         lost = {}
         for enable in (1, 0):
             self.set_parameter("ENRG_ENABLE", enable)
