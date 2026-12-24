@@ -963,6 +963,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
     def EnergyController(self):
         '''cruise flown by the energy controller (ENRG_ENABLE) in place of TECS'''
         self.set_parameters({
+            "ENRG_ENABLE": 0,  # TECS flies until it takes over
             "PTCH_TRIM_DEG": 5,  # which the vehicle adds to the pitch demand
             "TRIM_THROTTLE": 25,  # half of what it takes, so that has to be learned
             "SIM_WIND_SPD": 5,
@@ -1144,6 +1145,91 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
+    def EnergyControllerDCM(self):
+        '''energy controller with DCM and no GPS, so with no measured climb rate'''
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "FBWB_CLIMB_RATE": 5,
+        })
+        self.takeoff(alt=250)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('LOITER')
+        # it learns what angle the wing takes, and what throttle
+        self.delay_sim_time(80)
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.delay_sim_time(5)
+        self.set_message_rate_hz('SIM_STATE', 10)
+
+        def check(duration, lowest_allowed, highest_allowed, during=None, slowest_allowed=0):
+            start = None
+            lowest = 0
+            highest = 0
+            slowest = 100
+            tstart = self.get_sim_time()
+            while True:
+                m = self.assert_receive_message('SIM_STATE')
+                t = self.get_sim_time_cached() - tstart
+                if t > duration:
+                    break
+                if during is not None:
+                    during(t)
+                if start is None:
+                    start = m.alt
+                lowest = min(lowest, m.alt - start)
+                highest = max(highest, m.alt - start)
+                # there is no wind
+                slowest = min(slowest, math.sqrt(m.vn**2 + m.ve**2 + m.vd**2))
+            self.progress("height %.1f to %+.1f m, speed %.1f m/s or more" % (lowest, highest, slowest))
+            if lowest < lowest_allowed or highest > highest_allowed:
+                raise NotAchievedException("height not held (%.1f to %+.1f m)" % (lowest, highest))
+            if slowest < slowest_allowed:
+                raise NotAchievedException("too slow (%.1f m/s)" % slowest)
+
+        self.start_subtest("the navigation filter is lost")
+        self.set_parameter("AHRS_EKF_TYPE", 0)
+        check(20, -8, 8)
+
+        # which must not look like a fall, and so like a stalled wing
+        self.start_subtest("the pressure jumps")
+        self.glitch = 0
+
+        def jump(t):
+            glitch = -12 if t < 20 and int(t) % 2 == 0 else 0
+            if glitch != self.glitch:
+                self.set_parameter("SIM_BARO_GLITCH", glitch)
+                self.glitch = glitch
+        check(40, -8, 20, during=jump)
+
+        # it has to find the climb rate first, and TECS has the height of before
+        self.start_subtest("taking over")
+        self.set_parameter("AHRS_EKF_TYPE", 3)
+        self.set_rc(2, 1000)
+        self.delay_sim_time(20)
+        self.set_rc(2, 1500)
+        self.delay_sim_time(10)
+        self.change_mode('FBWA')
+        self.set_parameter("AHRS_EKF_TYPE", 0)
+        self.delay_sim_time(5)
+        self.change_mode('FBWB')
+        check(30, -8, 8)
+
+        # nothing shows the speed after that, so what was learned with the other
+        # value must not count for the one that was right
+        self.start_subtest("TRIM_THROTTLE changed, and back without airspeed")
+        trim = self.get_parameter("TRIM_THROTTLE")
+        self.set_parameter("TRIM_THROTTLE", trim + 30)
+        self.delay_sim_time(20)
+        self.set_parameter("SIM_ARSPD_FAIL", 1)
+        self.delay_sim_time(3)
+        self.set_parameter("TRIM_THROTTLE", trim)
+        check(60, -20, 20, slowest_allowed=self.get_parameter("AIRSPEED_CRUISE") - 4)
+
+        # it's kilometres from home by now
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
     def EnergyControllerStall(self):
         '''energy controller keeps the wing from stalling, and ends a stall'''
         # the usual plane has so much wing that it can't be stalled
@@ -1182,17 +1268,20 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.delay_sim_time(90)
         self.set_message_rate_hz('SIM_STATE', 10)
 
+        def is_stalled(m):
+            # there is no wind, so the way through the air is that over the ground
+            path = math.atan2(-m.vd, math.hypot(m.vn, m.ve))
+            return math.degrees(m.pitch - path) > stall_angle
+
         def stalled_time(duration):
-            '''how long the wing is stalled within duration seconds. There is
-            no wind, so the way through the air is that over the ground'''
+            '''how long the wing is stalled within duration seconds'''
             stalled = 0
             tstart = self.get_sim_time()
             last = tstart
             while last - tstart < duration:
                 m = self.assert_receive_message('SIM_STATE')
                 now = self.get_sim_time_cached()
-                path = math.atan2(-m.vd, math.hypot(m.vn, m.ve))
-                if math.degrees(m.pitch - path) > stall_angle:
+                if is_stalled(m):
                     stalled += now - last
                 last = now
             return stalled
@@ -1223,18 +1312,25 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             "AIRSPEED_STALL": stall_speed - 3,
             "AIRSPEED_MIN": stall_speed - 3,
         })
-        for gps in (1, 0):
-            self.start_subtest("stalled by the pilot, SIM_GPS1_ENABLE=%u" % gps)
+        for name, params in (
+                ("GPS", {}),
+                ("no GPS", {"SIM_GPS1_ENABLE": 0}),
+                ("no GPS and DCM", {"AHRS_EKF_TYPE": 0}),
+        ):
+            self.start_subtest("stalled by the pilot, %s" % name)
             self.change_mode('FBWB')
             self.delay_sim_time(20)
-            self.set_parameter("SIM_GPS1_ENABLE", gps)
+            self.set_parameters(params)
             self.change_mode('FBWA')
             self.set_rc_from_map({2: 1000, 3: 1000})
             self.wait_climbrate(-30, -6, timeout=40)
             self.delay_sim_time(2)
+            # a dive sinks as fast
+            if not is_stalled(self.assert_receive_message('SIM_STATE')):
+                raise NotAchievedException("the pilot didn't stall the wing")
             self.change_mode('FBWB')
             self.set_rc_from_map({2: 1500, 3: 1500})
-            check("SIM_GPS1_ENABLE=%u" % gps, stalled_time(30))
+            check(name, stalled_time(30))
 
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
@@ -1254,17 +1350,25 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
         self.change_mode('CRUISE')
         self.wait_distance_to_home(700, 1000, timeout=60)
-        start = self.assert_receive_message('TERRAIN_REPORT').current_height
+        first = self.assert_receive_message('TERRAIN_REPORT')
+        start = first.current_height
+        rise = 0
         lowest = 1000
         highest = 0
         while True:
             m = self.assert_receive_message('TERRAIN_REPORT', timeout=5)
+            if m.spacing == 0:
+                raise NotAchievedException("no terrain data")
+            rise = max(rise, m.terrain_height - first.terrain_height)
             above = m.current_height - start
             lowest = min(lowest, above)
             highest = max(highest, above)
             if self.distance_to_home(use_cached_home=True) > 5500:
                 break
-        self.progress("height above ground asked for %.0f m, lowest %.1f m, highest %.1f m" % (start, lowest, highest))
+        self.progress("ground rises by %.0f m, height above it asked for %.0f m, lowest %.1f m, highest %.1f m" %
+                      (rise, start, lowest, highest))
+        if rise < 100:
+            raise NotAchievedException("the ground only rises by %.0f m" % rise)
         if lowest < -20 or highest > 60:
             raise NotAchievedException("hill flown badly (%.1f to %+.1f m)" % (lowest, highest))
         self.disarm_vehicle(force=True)
@@ -8693,6 +8797,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.AcceleratedStallProtection,
             self.StallGustMargin,
             self.EnergyController,
+            self.EnergyControllerDCM,
             self.EnergyControllerNoGPS,
             self.EnergyControllerRTLClimb,
             self.EnergyControllerStall,
