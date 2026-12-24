@@ -232,7 +232,7 @@ private:
         float sign_sum;             // by how much, added up over that time, rad s
         bool now;                   // it lasted, so the wing has stalled
     } _stall;
-    float _stalled_s;               // time left in which the nose may go below the lower limit without GPS, s
+    float _stalled_s;               // positive while the wing counts as stalled and for 5 s after, s
     float _throttle_I, _throttle_dem, _throttle_lpf;
     // when nothing is urgent throttle is smoothed over this time, else errors
     // are taken out within no more than this

@@ -298,7 +298,9 @@ void AP_EnergyControl::update_speed(float dt, bool restart)
   Both signs can be wrong as well: the wing's in air that sinks or rises for
   long, the accelerometers' after a hard pull-up. So a reading that agrees to
   4 m/s with the speed over the ground less the wind from before the doubt is
-  taken for right, if something other than the airspeed shows that speed.
+  taken for right, if something other than the airspeed shows that speed. If
+  nothing does, the wing doesn't count while it's stalled and for 5 s after: its
+  angle is far larger then, and without a sensor nothing would end the next stall.
 
   It's used again when for 10 s it's off by less than 2 m/s to that side. While
   the wing isn't learned nothing can show that a low reading was right after
@@ -374,7 +376,7 @@ bool AP_EnergyControl::sensor_blocked(float sensor, float raw, float dt, bool re
         _blocked.least = MIN(_blocked.least + (_blocked.unseen - _blocked.least) * dt / 20.0f, _blocked.unseen);
         const float gain = _blocked.unseen - _blocked.least;
         float more = 0.0f;
-        if (wing_known && wing_angle_shows()) {
+        if (wing_known && wing_angle_shows() && (ground_known || !is_positive(_stalled_s))) {
             const float beyond = side * (_wing.tas.speed - _wing.same) + (side > 0 ? 2.0f : 0.0f);
             more = MAX(MIN(side * (_wing.tas.speed - _reading), 3.0f * beyond), 0.0f);
         }
