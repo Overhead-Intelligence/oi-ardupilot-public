@@ -712,9 +712,11 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
     // the angle of that stall would pass for sinking air, and nothing end it
     const float unexplained = (pitch - asinf(constrain_float((_climb + MIN(_sinking, 4.0f)) / speed, -0.95f, 0.95f))) / cos_roll - zero;
     const float above = fall_known ? MIN(unexplained, (pitch - atan2f(_climb, along)) / cos_roll - zero) : unexplained;
-    const float over = above - MAX(most, takes + radians(15));
+    // whatever AIRSPEED_STALL says, no wing takes that much more than in cruise
+    const float stalls = MIN(most, wing_lift_angle + radians(15));
+    const float over = above - MAX(stalls, takes + radians(15));
     if (_stall.now) {
-        if (above < 1.1f * safe || takes < 0.08f * most) {
+        if (above < 1.1f * safe || takes < 0.08f * stalls) {
             _stall = {};
             _most_lift_s = 0.0f;
             _sinking = _have_speed && wing_known ? shown : 0.0f;
