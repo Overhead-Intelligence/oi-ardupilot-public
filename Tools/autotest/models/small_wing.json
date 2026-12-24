@@ -1,0 +1,30 @@
+# The plane of SIM_Plane.h with a quarter of its wing, for tests of a stall:
+# it stalls at 15 m/s and 17 degrees, where the usual one flies down to 4 m/s.
+# At 22 m/s it takes 3 degrees. The moments are scaled up by about as much as the
+# wing is smaller. Lift acts at the CG, or the nose would rise when it's gone.
+
+{
+    "s": 0.109,
+    "c_lift_0": 0.45,
+    "c_lift_a": 2.9,
+    "alpha_stall": 0.295,
+    "c_drag_p": 0.12,
+
+    "c_l_p": -4.1,
+    "c_l_b": -0.5,
+    "c_l_r": 0.58,
+    "c_l_deltaa": 1.03,
+    "c_l_deltar": -0.15,
+
+    "c_m_0": 0.245,
+    "c_m_a": -4.7,
+    "c_m_q": -82,
+    "c_m_deltae": 6.0,
+
+    "c_n_b": 1.03,
+    "c_n_p": 0.09,
+    "c_n_r": -4.1,
+    "c_n_deltar": 0.41,
+
+    "CGOffset": [0.0, 0.0, 0.0]
+}

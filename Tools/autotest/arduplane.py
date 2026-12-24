@@ -963,15 +963,22 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
     def EnergyController(self):
         '''cruise flown by the energy controller (ENRG_ENABLE) in place of TECS'''
         self.set_parameters({
-            "ENRG_ENABLE": 1,
             "PTCH_TRIM_DEG": 5,  # which the vehicle adds to the pitch demand
+            "TRIM_THROTTLE": 25,  # half of what it takes, so that has to be learned
             "SIM_WIND_SPD": 5,
-            "SIM_WIND_TURB": 1,
         })
         self.set_message_rate_hz('VFR_HUD', 10)
         self.takeoff(alt=100)
         self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
         self.change_mode('LOITER')
+        self.delay_sim_time(30)
+
+        # it goes on from the pitch that is being flown, not from the trim
+        self.start_subtest("taking over")
+        height = self.get_altitude(relative=True)
+        self.set_parameter("ENRG_ENABLE", 1)
+        self.wait_altitude(height-3, height+3, relative=True, minimum_duration=30, timeout=31)
+        self.set_parameter("SIM_WIND_TURB", 1)
         self.delay_sim_time(30)
 
         # the same rough air for both: the new one must work the throttle less
@@ -1130,6 +1137,132 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("height not held (%.1f to %+.1f m)" % (lowest, highest))
 
         # it's kilometres from home by now
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def EnergyControllerStall(self):
+        '''energy controller keeps the wing from stalling, and ends a stall'''
+        # the usual plane has so much wing that it can't be stalled
+        self.customise_SITL_commandline(
+            [],
+            model=self.default_frame() + ":@ROMFS/models/small_wing.json",
+            defaults_filepath=self.defaults_filepath(),
+            wipe=True)
+        stall_speed = 15
+        stall_angle = 17
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "ENRG_THR_CLMB": 11,
+            "AIRSPEED_STALL": stall_speed,
+            "AIRSPEED_MIN": stall_speed + 2,
+            "TECS_PITCH_MIN": -10,
+            "PTCH_TRIM_DEG": 3,
+            "PTCH2SRV_TCONST": 0.8,
+            "PTCH_RATE_FF": 0.3,
+            "PTCH_RATE_I": 0.2,
+            "WP_LOITER_RAD": 400,
+            "AHRS_OPTIONS": 1,  # no fallback to DCM
+        })
+        # the takeoff pulls the stick all the way back
+        self.set_parameter("PTCH_LIM_MAX_DEG", 12)
+        self.takeoff(alt=400, timeout=120)
+        self.set_parameter("PTCH_LIM_MAX_DEG", 25)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        weak_engine = 0.35
+        self.set_parameters({
+            "SIM_ENGINE_FAIL": 1 << 2,
+            "SIM_ENGINE_MUL": weak_engine,
+        })
+        self.change_mode('LOITER')
+        # it learns what angle the wing takes
+        self.delay_sim_time(90)
+        self.set_message_rate_hz('SIM_STATE', 10)
+
+        def stalled_time(duration):
+            '''how long the wing is stalled within duration seconds. There is
+            no wind, so the way through the air is that over the ground'''
+            stalled = 0
+            tstart = self.get_sim_time()
+            last = tstart
+            while last - tstart < duration:
+                m = self.assert_receive_message('SIM_STATE')
+                now = self.get_sim_time_cached()
+                path = math.atan2(-m.vd, math.hypot(m.vn, m.ve))
+                if math.degrees(m.pitch - path) > stall_angle:
+                    stalled += now - last
+                last = now
+            return stalled
+
+        def check(name, stalled):
+            self.progress("%s: stalled for %.1f s" % (name, stalled))
+            if stalled > 8:
+                raise NotAchievedException("%s: stalled for %.1f s" % (name, stalled))
+
+        # it must not hold height until the wing lets go
+        self.start_subtest("no power, and the airspeed sensor is stuck")
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        self.set_parameters({
+            "SIM_ARSPD_FAIL": 22,
+            "SIM_ENGINE_MUL": 0.05,
+        })
+        check("no power", stalled_time(30))
+        self.set_parameters({
+            "SIM_ARSPD_FAIL": 0,
+            "SIM_ENGINE_MUL": weak_engine,
+        })
+        self.change_mode('LOITER')
+        self.delay_sim_time(60)
+
+        # a wing that stalls earlier than the parameter says
+        self.set_parameters({
+            "AIRSPEED_STALL": stall_speed - 3,
+            "AIRSPEED_MIN": stall_speed - 3,
+        })
+        for gps in (1, 0):
+            self.start_subtest("stalled by the pilot, SIM_GPS1_ENABLE=%u" % gps)
+            self.change_mode('FBWB')
+            self.delay_sim_time(20)
+            self.set_parameter("SIM_GPS1_ENABLE", gps)
+            self.change_mode('FBWA')
+            self.set_rc_from_map({2: 1000, 3: 1000})
+            self.wait_climbrate(-30, -6, timeout=40)
+            self.delay_sim_time(2)
+            self.change_mode('FBWB')
+            self.set_rc_from_map({2: 1500, 3: 1500})
+            check("SIM_GPS1_ENABLE=%u" % gps, stalled_time(30))
+
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def EnergyControllerTerrain(self):
+        '''energy controller climbs before the ground does'''
+        # to the west-north-west the ground rises by 120 m within 500 m, 3 km out
+        home = self.sitl_start_location()
+        self.customise_SITL_commandline(["--home", "%f,%f,%f,290" % (home.lat, home.lng, home.alt)])
+        self.install_terrain_handlers_context()
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "TERRAIN_FOLLOW": 1,
+            "TECS_CLMB_MAX": 4,
+        })
+        self.takeoff(alt=100)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('CRUISE')
+        self.wait_distance_to_home(700, 1000, timeout=60)
+        start = self.assert_receive_message('TERRAIN_REPORT').current_height
+        lowest = 1000
+        highest = 0
+        while True:
+            m = self.assert_receive_message('TERRAIN_REPORT', timeout=5)
+            above = m.current_height - start
+            lowest = min(lowest, above)
+            highest = max(highest, above)
+            if self.distance_to_home(use_cached_home=True) > 5500:
+                break
+        self.progress("height above ground asked for %.0f m, lowest %.1f m, highest %.1f m" % (start, lowest, highest))
+        if lowest < -20 or highest > 60:
+            raise NotAchievedException("hill flown badly (%.1f to %+.1f m)" % (lowest, highest))
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
 
@@ -8558,6 +8691,8 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.EnergyController,
             self.EnergyControllerNoGPS,
             self.EnergyControllerRTLClimb,
+            self.EnergyControllerStall,
+            self.EnergyControllerTerrain,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,
