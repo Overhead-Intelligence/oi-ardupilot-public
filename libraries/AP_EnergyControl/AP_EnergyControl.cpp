@@ -911,19 +911,15 @@ void AP_EnergyControl::update_throttle(float throttle_now, float dt, bool restar
     // level flight takes more throttle at a higher speed
     const float faster = powf(constrain_float(_TAS_dem / MAX(_cruise * _ahrs.get_EAS2TAS(), 3.0f), 0.5f, 1.5f), 1.5f);
     const float level_speed = level_TAS_dem();
-    // the throttle that has been learned stays right when the parameter changes.
-    // Without a speed nothing would show that, so then the parameter counts, and
-    // what was learned before doesn't
-    if (is_positive(_throttle_trim) && !is_equal(trim, _throttle_trim)) {
-        if (_have_speed) {
-            _throttle_I += _throttle_trim - trim;
-            _throttle_I_known += _throttle_trim - trim;
-        } else {
-            _throttle_I = _throttle_I_known = 0.0f;
-            _known_s = 0.0f;
-        }
+    if (!is_positive(_throttle_trim)) {
+        _throttle_trim = trim;
     }
-    _throttle_trim = trim;
+    if (_have_speed || (restart && _keep_trim)) {
+        // what has been learned stays right when the parameter changes
+        _throttle_I += _throttle_trim - trim;
+        _throttle_I_known += _throttle_trim - trim;
+        _throttle_trim = trim;
+    }
     if (restart) {
         if (_keep_trim) {
             _throttle_I = constrain_float((throttle_now - effort / K) / faster - trim, -0.5f * trim, 0.4f);
@@ -932,8 +928,15 @@ void AP_EnergyControl::update_throttle(float throttle_now, float dt, bool restar
         _level_s = _keep_trim ? 1000.0f : 0.0f;
         _level_speed = level_speed;
     }
+    // Without a measured speed nothing shows when the level throttle is wrong, so
+    // then the pilot can correct it: as long as the speed is missing it goes
+    // towards the parameter, by no more than that has changed, and never the
+    // other way. More asked for must not end in less
+    const float learned = _throttle_trim + _throttle_I;
+    const float change = trim - _throttle_trim;
+    const float level_throttle = constrain_float(trim, MIN(learned, learned + change), MAX(learned, learned + change));
     // only the protection always acts at once
-    _throttle_calm += ((trim + _throttle_I) * faster + wanted / K - _throttle_calm) * dt / (dt + throttle_smooth_s * (1.0f - hurry));
+    _throttle_calm += (level_throttle * faster + wanted / K - _throttle_calm) * dt / (dt + throttle_smooth_s * (1.0f - hurry));
     _throttle_calm = constrain_float(_throttle_calm, lo, hi);
     const float unlimited = _throttle_calm + recover / K;
 
@@ -947,7 +950,7 @@ void AP_EnergyControl::update_throttle(float throttle_now, float dt, bool restar
       Far from the demanded speed, as in a stall or after a dive, only what helps
       to get back to it is learned
      */
-    float miss = _throttle_lpf - (trim + _throttle_I) * faster - (_energy_climb + turn) / K;
+    float miss = _throttle_lpf - learned * faster - (_energy_climb + turn) / K;
     // what the air takes or gives, as long as the level throttle hasn't followed
     _energy_lost = _known_s >= 60.0f ? K * (miss + (_throttle_I - _throttle_I_known) * faster) : 0.0f;
     const float too_fast = _slow.speed - _TAS_dem;
