@@ -1039,6 +1039,9 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         for speed in (cruise - 7, cruise):
             self.set_parameter("AIRSPEED_CRUISE", speed)
             self.wait_airspeed(speed-2, speed+2, minimum_duration=20, timeout=60)
+        # this one is only where it began to learn
+        self.set_parameter("TRIM_THROTTLE", 70)
+        self.wait_airspeed(cruise-1.5, cruise+1.5, minimum_duration=30, timeout=31)
 
         # a blocked sensor must not make it dive after speed that it has
         self.start_subtest("airspeed stuck at a low value")

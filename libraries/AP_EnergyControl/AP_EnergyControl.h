@@ -233,6 +233,7 @@ private:
     float _throttle_calm;           // before the protection against flying too slow or too fast
     float _level_speed, _level_s;   // demanded speed that _throttle_I is for, and how long it has been learned, s
     float _throttle_I_known;        // _throttle_I while the airspeed was measured, averaged
+    float _throttle_trim;           // TRIM_THROTTLE that both add to, 0 to 1
     float _known_s;                 // over this much flight, s
     float _energy_lost;             // climb that is missing for the throttle, as in air that sinks, m/s
     float _effect = 1.0f;           // throttle that a climb really takes, relative to ENRG_THR_CLMB

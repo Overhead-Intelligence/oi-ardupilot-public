@@ -869,6 +869,14 @@ void AP_EnergyControl::update_throttle(float throttle_now, float dt, bool restar
     // level flight takes more throttle at a higher speed
     const float faster = powf(constrain_float(_TAS_dem / MAX(_cruise * _ahrs.get_EAS2TAS(), 3.0f), 0.5f, 1.5f), 1.5f);
     const float level_speed = level_TAS_dem();
+    // the throttle that has been learned stays right when the parameter changes.
+    // Without a speed nothing would show that, so then the parameter counts
+    if (_have_speed && is_positive(_throttle_trim) && !is_equal(trim, _throttle_trim)) {
+        const float change = _throttle_trim - trim;
+        _throttle_I = constrain_float(_throttle_I + change, -0.5f * trim, 0.4f);
+        _throttle_I_known += change;
+    }
+    _throttle_trim = trim;
     if (restart) {
         if (_keep_trim) {
             _throttle_I = constrain_float((throttle_now - effort / K) / faster - trim, -0.5f * trim, 0.4f);
