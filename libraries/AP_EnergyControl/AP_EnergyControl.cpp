@@ -676,7 +676,10 @@ float AP_EnergyControl::gain_in_swing(float dt, bool restart)
   In a steep fall the limit is below the lower pitch limit. Held up there the
   wing would stay stalled, so then the nose goes below it, and further for as
   long as it doesn't follow. But by a wrong airspeed that would be a dive without
-  end, so only if the speed over the ground shows the same path.
+  end, so only if the speed over the ground shows the same path. Without GPS
+  nothing shows that, so then only once the wing counts as stalled, and for 5 s
+  after: an airspeed that reads too low makes the wing seem to need so much angle
+  that it never does.
  */
 float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
 {
@@ -684,6 +687,7 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
     if (!aparm.stall_prevention || blind() || !(wing_known || _have_speed) || _ahrs.cos_roll() <= wing_min_cos_roll) {
         _sinking = 0.0f;
         _stall = {};
+        _stalled_s = 0.0f;
         return hi;
     }
     // that may be set a little too low
@@ -735,6 +739,8 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
     }
     _sinking += (shown - _sinking) * dt / (dt + tc);
 
+    _stalled_s = _stall.now ? 5.0f : MAX(_stalled_s - dt, 0.0f);
+
     const float reach = _stall.now ? safe : most;
     float path = asinf(constrain_float(_climb / speed, -0.9f, 0.9f));
     float lowest = lo;
@@ -744,6 +750,8 @@ float AP_EnergyControl::nose_limit(float lo, float hi, float dt)
             path = MAX(path, fall);
         }
         lowest = constrain_float(fall + (zero + reach) * cos_roll - _pitch_trim, -1.0f, lo);
+    } else if (is_positive(_stalled_s)) {
+        lowest = constrain_float(path + (zero + reach) * cos_roll - _pitch_trim, lo - radians(40), lo);
     }
     const float in_hand = MAX(most - wing_lift_angle * sq(cruise / speed) / cos_roll, 0.0f);
     const float allowed = _stall.now ? 0.0f : MIN(1.5f * in_hand, 3.0f / speed) * linear_interpolate(0.0f, 1.0f, path, radians(-40), radians(-30));
@@ -961,6 +969,7 @@ void AP_EnergyControl::update(float hgt_dem, float EAS_dem, float load_factor, f
         _need_reset = false;
         _sinking = 0.0f;
         _stall = {};
+        _stalled_s = 0.0f;
         _energy_lost = 0.0f;
     }
     dt = MAX(dt, 0.001f);
