@@ -5,6 +5,7 @@ AP_FLAKE8_CLEAN
 
 '''
 
+import collections
 import os
 import numpy
 import math
@@ -1222,6 +1223,138 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
 
         self.context_pop()
         self.set_rc(3, 1300)
+
+    def StallRecoveryLiftMotors(self):
+        '''with STALL_RECOVERY=3 the lift motors start as soon as a wing drops,
+        whatever Q_ASSIST_SPEED is, unless assistance is switched off. With 1
+        and 2 they do not'''
+        self.context_collect('STATUSTEXT')
+        self.set_rc(7, 1500)
+        self.set_parameters({
+            "STALL_PREVENTION": 0,
+            "ROLL_LIMIT_DEG": 45,
+            "AIRSPEED_MIN": 12,
+            "Q_ASSIST_SPEED": -1,
+            "RC7_OPTION": 82,  # assistance off, on or forced
+        })
+        self.customise_SITL_commandline(
+            [],
+            model="quadplane:@ROMFS/models/plane_wing_drop.json",
+            defaults_filepath=self.model_defaults_filepath("quadplane"),
+        )
+        thr_min_pwm = self.get_parameter("Q_M_PWM_MIN")
+        self.takeoff(30, mode="QHOVER", timeout=120)
+        self.set_rc(3, 2000)
+        self.change_mode("FBWA")
+        self.wait_servo_channel_value(5, thr_min_pwm, timeout=60, comparator=operator.eq)
+
+        def fly_level(recovery, assist_pwm):
+            self.set_parameter("STALL_RECOVERY", recovery)
+            self.set_rc(7, assist_pwm)
+            self.set_rc_from_map({1: 1500, 2: 1750, 3: 2000})  # climb
+            self.wait_altitude(200, 1000, relative=True, timeout=180)
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+            self.delay_sim_time(10, reason="level off")
+
+        def drop_a_wing(recovery, assist_pwm):
+            fly_level(recovery, assist_pwm)
+            self.set_rc(3, 1000)
+            self.wait_airspeed(0, 13)
+            self.context_clear_collection('STATUSTEXT')
+            self.set_rc_from_map({1: 1000, 2: 2000}, quiet=True)  # full up elevator in a turn
+
+        for recovery, assist_pwm in ((1, 1500), (2, 1500), (3, 1000), (3, 1500)):
+            self.start_subtest("STALL_RECOVERY=%u, assistance switch %u" % (recovery, assist_pwm))
+            drop_a_wing(recovery, assist_pwm)
+            self.wait_statustext("Stall: ", check_context=True, timeout=60)
+            highest = [0] * 4
+            tstart = self.get_sim_time()
+            while self.get_sim_time_cached() - tstart < 2:
+                m = self.assert_receive_message('SERVO_OUTPUT_RAW')
+                pwm = [m.servo5_raw, m.servo6_raw, m.servo7_raw, m.servo8_raw]
+                highest = [max(x) for x in zip(highest, pwm)]
+            self.progress("highest outputs of the lift motors: %s" % highest)
+            if recovery == 3 and assist_pwm == 1500:
+                if min(highest) < thr_min_pwm + 100:
+                    raise NotAchievedException("not all lift motors started: %s" % highest)
+            elif max(highest) > thr_min_pwm:
+                raise NotAchievedException("lift motors started: %s" % highest)
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1800}, quiet=True)
+            # with 1 nothing helps the aircraft out of it, so it may take too long
+            over = "Stall (over|not over): " if recovery == 1 else "Stall over: "
+            self.wait_statustext(over, check_context=True, regex=True, timeout=15)
+            self.wait_servo_channel_value(5, thr_min_pwm, timeout=30, comparator=operator.eq)
+
+        # ailerons that work the wrong way round look like a dropped wing, but
+        # only if the lift motors do not hold against them
+        gains = self.get_parameters(["Q_A_RAT_RLL_P", "Q_A_RAT_RLL_I", "Q_A_RAT_RLL_D"])
+        self.set_parameters({name: 0 for name in gains})
+        for assist_pwm in (1500, 2000):
+            self.start_subtest("reversed ailerons, assistance switch %u" % assist_pwm)
+            fly_level(2, assist_pwm)
+            self.context_clear_collection('STATUSTEXT')
+            self.set_parameters({"AIRSPEED_MIN": 18, "SERVO1_REVERSED": 1})
+            self.set_rc(1, 2000)
+            self.delay_sim_time(2, reason="see whether a recovery starts")
+            self.set_parameters({"AIRSPEED_MIN": 12, "SERVO1_REVERSED": 0})
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1800, 7: 1500}, quiet=True)
+            started = any(m.text.startswith("Stall: ") for m in self.context_collection('STATUSTEXT'))
+            if started and assist_pwm == 2000:
+                raise NotAchievedException("a recovery started although the lift motors helped already")
+            if not started and assist_pwm == 1500:
+                raise NotAchievedException("test setup: reversed ailerons did not start a recovery")
+            self.wait_roll(0, 10, timeout=30)
+            self.wait_servo_channel_value(5, thr_min_pwm, timeout=30, comparator=operator.eq)
+        self.set_parameters(gains)
+
+        self.start_subtest("QHOVER takes over from a recovery with the control surfaces")
+        drop_a_wing(2, 1500)
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.wait_statustext("Stall: ", check_context=True, timeout=60)
+        self.change_mode("QHOVER")
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500}, quiet=True)
+        self.wait_statustext("Stall recovery stopped", check_context=True, timeout=1)
+        self.delay_sim_time(2, reason="see who is in control")
+        self.disarm_vehicle(force=True)
+
+        dfreader = self.dfreader_for_current_onboard_log()
+        mode = None
+        interrupted = False
+        control_us = 0
+        recovery = 0
+        assisted = collections.Counter()
+        dropped = collections.Counter()
+        while True:
+            m = dfreader.recv_match(type=['MODE', 'STLR', 'QTUN', 'PARM'])
+            if m is None:
+                break
+            if m.get_type() == 'PARM':
+                if m.Name == "STALL_RECOVERY":
+                    recovery = m.Value
+                continue
+            if m.get_type() == 'QTUN':
+                assisted[recovery] += (m.Ast >> 7) & 1  # because a wing dropped
+                continue
+            if m.get_type() == 'MODE':
+                mode = m.Mode
+                interrupted |= mode == 18 and m.TimeUS - control_us < 100000
+                continue
+            if m.St == 2:  # a wing has dropped
+                dropped[recovery] += 1
+                if m.Ctl & 3 != {1: 0, 2: 1, 3: 3}.get(recovery):
+                    raise NotAchievedException("a wing drops, STALL_RECOVERY=%u and STLR.Ctl=%u" % (recovery, m.Ctl))
+            if m.Ctl:
+                if recovery == 1:
+                    raise NotAchievedException("the stall recovery acts with report only")
+                control_us = m.TimeUS
+                if mode == 18:  # QHOVER
+                    raise NotAchievedException("the stall recovery is in control in QHOVER")
+        if not interrupted:
+            raise NotAchievedException("test setup: no recovery when QHOVER was selected")
+        if not all(dropped[x] for x in (1, 2, 3)):
+            raise NotAchievedException("a dropped wing is missing in the log: %s" % dropped)
+        if not assisted[3] or assisted[2] or assisted[1]:
+            raise NotAchievedException("QTUN.Ast names the wrong reason for the lift motors: %s" % assisted)
 
     def QAssist(self):
         '''QuadPlane Assist tests'''
@@ -3753,6 +3886,7 @@ class AutoTestQuadPlane(vehicle_test_suite.TestSuite):
             self.Mission,
             self.Weathervane,
             self.QAssist,
+            self.StallRecoveryLiftMotors,
             self.QAssistFWAutotune,
             self.GyroFFT,
             self.Tailsitter,

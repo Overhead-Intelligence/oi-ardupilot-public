@@ -124,6 +124,7 @@
 #include "AP_Arming_Plane.h"
 #include "pullup.h"
 #include "systemid.h"
+#include "stall_recovery.h"
 
 /*
   main APM:Plane class
@@ -147,6 +148,7 @@ public:
     friend class SLT_Transition;
     friend class Tailsitter_Transition;
     friend class VTOL_Assist;
+    friend class StallRecovery;
 
     friend class Mode;
     friend class ModeCircle;
@@ -700,6 +702,9 @@ private:
         float pitch_cap_deg = 90;    // pitch demand cap from excess load, 90 = none
         uint8_t active;              // bit 0 roll limit active, bit 1 pitch cap active
     } stall_prot;
+
+    // recovery from a stall in which one wing drops (STALL_RECOVERY)
+    StallRecovery stall_recovery;
 
     // Mission library
     AP_Mission mission{

@@ -85,6 +85,9 @@ bool Plane::stick_mixing_enabled(void)
         // never stick mix without valid RC
         return false;
     }
+    if (stall_recovery.in_control()) {
+        return false;
+    }
 #if AP_FENCE_ENABLED
     const bool stickmixing = fence_stickmixing();
 #else
@@ -129,6 +132,10 @@ bool Plane::stick_mixing_enabled(void)
  */
 void Plane::stabilize_roll()
 {
+    if (stall_recovery.in_control()) {
+        // whatever the flight mode asks for
+        nav_roll_cd = stall_recovery.get_nav_roll_cd();
+    }
     if (fly_inverted()) {
         // we want to fly upside down. We need to cope with wrap of
         // the roll_sensor interfering with wrap of nav_roll, which
@@ -181,6 +188,10 @@ float Plane::stabilize_roll_get_roll_out()
     bool disable_integrator = false;
     if (control_mode == &mode_stabilize && channel_roll->get_control_in() != 0) {
         disable_integrator = true;
+    }
+    if (stall_recovery.in_control()) {
+        // roll level as fast as the ailerons can
+        rollController.set_in_recovery();
     }
     return rollController.get_servo_out(nav_roll_cd - ahrs.roll_sensor, speed_scaler, disable_integrator,
                                         ground_mode && !(plane.flight_option_enabled(FlightOptions::DISABLE_GROUND_PID_SUPPRESSION)));
@@ -240,6 +251,19 @@ float Plane::stabilize_pitch_get_pitch_out()
         return pitch_out;
     }
 #endif
+    if (stall_recovery.in_control()) {
+        // take the load off the stalled wing, then pull out within what it can carry
+        return pitchController.get_rate_out(stall_recovery.get_pitch_rate_dps(), speed_scaler);
+    }
+    if (stall_recovery.limits_pull()) {
+        // the flight mode or the pilot flies, but must not pull harder than this
+        pitchController.set_rate_limit_up(stall_recovery.get_pitch_rate_dps());
+    }
+    if (stall_recovery.limits_push()) {
+        // roll upright before the nose comes up
+        pitchController.set_rate_limit_down(0);
+    }
+
     // if LANDING_FLARE RCx_OPTION switch is set and in FW mode, manual throttle,throttle idle then set pitch to LAND_PITCH_DEG if flight option FORCE_FLARE_ATTITUDE is set
 #if HAL_QUADPLANE_ENABLED
     const bool quadplane_in_frwd_transition = quadplane.in_frwd_transition();
@@ -434,15 +458,22 @@ void Plane::stabilize()
     if (quadplane.available()) {
         quadplane.transition->set_FW_roll_pitch(nav_pitch_cd, nav_roll_cd);
     }
+#endif
+
+    // look for a stall with a wing drop, and run the recovery
+    stall_recovery.update();
 
     // the fixed wing autotune learns how the aircraft responds to
-    // its control surfaces, so hold it while the VTOL motors help:
-    // their thrust and vibration look like an oscillation and cut gains
-    const bool vtol_motors_helping = quadplane.in_assisted_flight() || quadplane.in_vtol_mode();
-    rollController.autotune_set_paused(vtol_motors_helping);
-    pitchController.autotune_set_paused(vtol_motors_helping);
-    yawController.autotune_set_paused(vtol_motors_helping);
+    // its control surfaces. A stalled wing does not show that
+    bool pause_autotune = stall_recovery.in_control() || stall_recovery.limits_pull() || stall_recovery.limits_push();
+#if HAL_QUADPLANE_ENABLED
+    // hold it while the VTOL motors help too: their thrust and
+    // vibration look like an oscillation and cut gains
+    pause_autotune |= quadplane.in_assisted_flight() || quadplane.in_vtol_mode();
 #endif
+    rollController.autotune_set_paused(pause_autotune);
+    pitchController.autotune_set_paused(pause_autotune);
+    yawController.autotune_set_paused(pause_autotune);
 
 #if AP_PLANE_SYSTEMID_ENABLED
     if (plane.g2.systemid.is_running_fw()) {

@@ -596,6 +596,9 @@ public:
     AP_SystemID systemid;
 #endif
 
+    // recovery from a stall in which one wing drops (OI)
+    AP_Int8 stall_recovery;
+
     // accelerated stall protection (OI)
     AP_Int8 stall_options;
     AP_Float stall_lf_margin;

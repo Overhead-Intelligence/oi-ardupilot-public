@@ -1,0 +1,11 @@
+# The default SITL plane with weaker ailerons and less resistance to a roll,
+# so that it rolls about as quickly as a heavier aircraft, for tests of stall
+# recovery with a jammed aileron. Coefficients that are not here keep the
+# default of libraries/SITL/SIM_Plane.h.
+
+{
+    "c_l_p": -0.8,
+    "c_l_b": 0.0,
+    "c_l_r": 0.2,
+    "c_l_deltaa": 0.15
+}

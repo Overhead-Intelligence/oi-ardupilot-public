@@ -49,6 +49,7 @@ void VTOL_Assist::reset()
 {
     force_assist = false;
     speed_assist = false;
+    stall_assist = false;
     angle_error.reset();
     alt_error.reset();
     speed_error.reset();
@@ -81,14 +82,15 @@ bool VTOL_Assist::should_assist(float aspeed, bool have_airspeed)
     }
 
     force_assist = state == STATE::FORCE_ENABLED;
+    stall_assist = plane.stall_recovery.wants_lift_motors();
 
     if (speed <= 0) {
-        // all checks disabled via speed threshold, still allow force enabled
+        // all checks disabled via speed threshold, still allow force enabled and the stall recovery
         speed_assist = false;
         speed_error.reset();
         alt_error.reset();
         angle_error.reset();
-        return force_assist;
+        return force_assist || stall_assist;
     }
 
     const uint32_t now_ms = AP_HAL::millis();
@@ -154,7 +156,7 @@ bool VTOL_Assist::should_assist(float aspeed, bool have_airspeed)
         }
     }
 
-    return force_assist || speed_assist || alt_error.is_active() || angle_error.is_active();
+    return force_assist || stall_assist || speed_assist || alt_error.is_active() || angle_error.is_active();
 }
 
 /*

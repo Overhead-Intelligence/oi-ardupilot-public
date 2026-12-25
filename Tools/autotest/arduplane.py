@@ -4,10 +4,12 @@ Fly ArduPlane in SITL
 AP_FLAKE8_CLEAN
 '''
 
+import collections
 import copy
 import math
 import os
 import signal
+import statistics
 import time
 
 from pymavlink import quaternion
@@ -879,6 +881,1151 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             raise NotAchievedException("pitch limit never acted")
         if lowest_roll_limit < 24.9:
             raise NotAchievedException("dynamic roll limit went below its 25 degree floor (%.1f)" % lowest_roll_limit)
+
+    def _climb_and_level_off(self, alt):
+        '''climb to alt metres in FBWA and fly level in LOITER'''
+        self.set_rc_from_map({1: 1500, 2: 1000, 3: 2000})
+        self.change_mode('FBWA')
+        self.wait_altitude(alt, 5000, relative=True, timeout=240)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('LOITER')
+        self.delay_sim_time(15, reason="level off")
+
+    def _stall_in_turn(self, roll_pwm, mode='FBWA'):
+        '''climb to 300m, then put the sticks where the wing stalls in a turn: full
+        up elevator and an idle motor'''
+        self.set_parameter("THR_MAX", 100)
+        self._climb_and_level_off(300)
+        self.change_mode(mode)
+        if mode == 'AUTO':
+            self.set_parameter("THR_MAX", 1)
+        self.context_clear_collection('STATUSTEXT')
+        self.set_rc_from_map({1: roll_pwm, 2: 1000, 3: 1000}, quiet=True)
+
+    def _check_no_ground_contact(self):
+        if self.statustext_in_collections("Hit ground") is not None:
+            raise NotAchievedException("hit the ground")
+
+    def _wing_drop(self, roll_pwm, mode='FBWA', hold=3, watch=15):
+        '''stall in a turn until a wing drops or the pull is limited, and leave the
+        sticks there for hold seconds more. Returns the largest bank, the
+        most height lost at any time until watch seconds after that, and for
+        how long the bank was more than 20 deg between the messages that a wing
+        dropped and that the stall is over (None if no drop was announced)'''
+        self._stall_in_turn(roll_pwm, mode=mode)
+        tstart = self.get_sim_time()
+        tevent = None
+        released = False
+        bank = 0
+        banked = None
+        attitude_ms = 0
+        highest = None
+        lost = 0
+        while True:
+            now = self.get_sim_time_cached()
+            if tevent is None:
+                if now - tstart > 40:
+                    raise NotAchievedException("test setup: no wing dropped")
+            elif now - tevent > watch:
+                self._check_no_ground_contact()
+                return bank, lost, banked
+            elif now - tevent > hold and not released:
+                self.set_rc_from_map({1: 1500, 2: 1500, 3: 1800}, quiet=True)
+                released = True
+                if mode == 'AUTO':
+                    self.set_parameter("THR_MAX", 100)
+            m = self.mav.recv_match(type=['ATTITUDE', 'GLOBAL_POSITION_INT', 'STATUSTEXT'], blocking=True, timeout=1)
+            if m is None:
+                continue
+            if m.get_type() == 'ATTITUDE':
+                roll = abs(math.degrees(m.roll))
+                bank = max(bank, roll)
+                if banked is not None and roll > 20 and self.statustext_in_collections("Stall over: ") is None:
+                    banked += (m.time_boot_ms - attitude_ms) * 0.001
+                attitude_ms = m.time_boot_ms
+            elif m.get_type() == 'GLOBAL_POSITION_INT':
+                alt = m.relative_alt * 0.001
+                highest = alt if highest is None else max(highest, alt)
+                lost = max(lost, highest - alt)
+            if banked is None and self.statustext_in_collections("Stall: "):
+                banked = 0
+            if tevent is None and (bank > 65 or banked is not None or self.statustext_in_collections("Pull limited: ")):
+                tevent = now
+
+    def _recovery_starts(self, timeout):
+        '''true if the recovery announces a dropped wing within timeout seconds'''
+        tstart = self.get_sim_time()
+        while self.get_sim_time_cached() - tstart < timeout:
+            self.assert_receive_message('ATTITUDE')
+            if self.statustext_in_collections("Stall: ") is not None:
+                return True
+        return False
+
+    def _bank_with_sticks_held(self, roll_pwm, hold=30):
+        '''hold the sticks where the wing stalls. Returns the largest bank'''
+        self._stall_in_turn(roll_pwm)
+        bank = 0
+        tstart = self.get_sim_time()
+        while self.get_sim_time_cached() - tstart < hold:
+            m = self.assert_receive_message('ATTITUDE')
+            bank = max(bank, abs(math.degrees(m.roll)))
+        self._check_no_ground_contact()
+        return bank
+
+    def _pull_limited_in_time(self):
+        '''true if the pull was limited for a while before a wing dropped'''
+        texts = [m.text for m in self.context_collection('STATUSTEXT') if m.text.startswith(("Pull limited: ", "Stall: "))]
+        return bool(texts) and texts[0].startswith("Pull limited: ")
+
+    def _stall_recovery_log(self):
+        '''what the current log says for each value of STALL_RECOVERY'''
+        class Findings:
+            def __init__(self):
+                self.control = 0     # STLR messages with the recovery in control
+                self.elevators = []  # while a wing drops, 1 is full up
+                self.drops = 0
+                self.again = 0       # the wing dropped again in the pull-out
+                self.warned = []     # how long the pull was held back before the message came, s
+                self.switched = 0    # switched to in the middle of a stall
+                self.stale = 0       # and in control with what it had seen before
+                self.tecs_resets = 0  # at the end of a stall
+                self.times = []      # how long each recovery took that came to its end, s
+                self.handed_back = []  # bank, deg, and what the wing can carry then, in g
+                self.steep = 0       # messages in a pull-out with the lift pointing sideways or down
+                self.steep_pull = 0  # and with more load asked for than that allows
+                self.too_fast = 0    # pitch rates below -PTCH2SRV_RMAX_DN while the pull is limited
+                self.tuned = 0       # AUTOTUNE messages while the recovery acts
+                self.height_kept = []  # how far TECS is from the wanted height after a stall, and the aircraft, m
+                self.unloads = []    # how long each time the load was taken off the wing, s
+                self.highest_limit = 0  # on the pull, as a part of what the wing can carry
+                self.high_wing = 0   # messages while the aircraft rolls through level because the high wing dropped
+                self.helped = 0      # and with ailerons that help it there
+                self.fast_rolls = 0  # roll rates above RLL2SRV_RMAX in a recovery
+        found = collections.defaultdict(Findings)
+        recovery = 0
+        elevator = 0
+        aileron = 0
+        state = 0
+        last_us = 0
+        unload_us = None
+        held_back = None
+        pull = 0
+        switched_us = None
+        tecs = 0
+        ended = False
+        start_us = None
+        att = None
+        rolling = 0
+        rmax_dn = 0
+        rmax_roll = 0
+        dives = False
+        eased = False
+        ended_us = None
+        in_control = False
+        can_carry = 0
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type=['PARM', 'STLR', 'AETR', 'MSG', 'TEC2', 'ATT', 'PIDP', 'PIDR', 'ATRP', 'TECS'])
+            if m is None:
+                return found
+            f = found[recovery]
+            if m.get_type() == 'AETR':
+                elevator = m.Elev / 4500
+                aileron = m.Ail / 4500
+            elif m.get_type() == 'ATT':
+                rolling = 0 if att is None else (m.Roll - att.Roll + 180) % 360 - 180
+                att = m
+            elif m.get_type() == 'PIDP':
+                pull = m.Tar
+                # the pitch controller keeps to its limit only while it is upright
+                dives = rmax_dn and eased and abs(att.Roll) < 80 and m.Tar < -rmax_dn - 1
+            elif m.get_type() == 'PIDR':
+                if state >= 2 and m.TimeUS - last_us < 50000 and in_control and rmax_roll:
+                    f.fast_rolls += abs(m.Tar) > rmax_roll + 1
+            elif m.get_type() == 'ATRP':
+                f.tuned += state >= 1 and m.TimeUS - last_us < 50000 and in_control
+            elif m.get_type() == 'TECS':
+                if ended_us is not None and m.TimeUS - ended_us > 200000:
+                    f.height_kept.append((abs(m.hin - m.hdem), abs(m.hin - m.h)))
+                    ended_us = None
+            elif m.get_type() == 'TEC2':
+                if ended and abs(tecs) > 5 and abs(m.KI) < 0.3 * abs(tecs):
+                    f.tecs_resets += 1
+                tecs = m.KI
+                ended = False
+            elif m.get_type() == 'MSG':
+                if m.Message.startswith(("Pull limited: ", "Pulling too hard: ")) and held_back is not None:
+                    f.warned.append(held_back)
+                    held_back = None
+                elif m.Message.startswith(("Stall over: ", "Stall not over: ")):
+                    ended = True
+                if m.Message.startswith("Stall over: "):
+                    f.handed_back.append((abs(att.Roll), can_carry))
+                    ended_us = m.TimeUS
+            elif m.get_type() == 'STLR':
+                if m.TimeUS - last_us > 200000:
+                    # it logs only while something is wrong
+                    state = 0
+                    start_us = None
+                before_us = last_us
+                last_us = m.TimeUS
+                can_carry = m.NW
+                # a recovery right before or after that may dive faster
+                if m.St == 1 and dives:
+                    f.too_fast += 1
+                dives = False
+                eased = m.St == 1 and (state == 0 or eased)
+                in_control = m.Ctl & 1
+                if m.St >= 2 and start_us is None:
+                    start_us = m.TimeUS
+                elif m.St < 2 and start_us is not None:
+                    f.times.append((m.TimeUS - start_us) * 1.0e-6)
+                    start_us = None
+                if m.St == 3 and m.Ctl & 1 and abs(att.Roll) > 75 and abs(rolling) < 5:
+                    up = math.cos(math.radians(att.Roll)) * math.cos(math.radians(att.Pitch))
+                    f.steep += 1
+                    f.steep_pull += m.NT > (0.4 + 0.45 * max(0, min(1, up / 0.7))) * m.NW
+                if m.Ctl & 1:
+                    f.control += 1
+                    if switched_us is not None:
+                        # new evidence takes 0.06 seconds at least
+                        since = (m.TimeUS - switched_us) * 1.0e-6
+                        if (since < 0.15 and m.T < 0.05) or m.T > since + 0.03 or m.St == 3:
+                            f.stale += 1
+                        switched_us = None
+                # the message is due when the flight mode pulls against the
+                # limit, and that can begin later than the limit
+                if m.St == 1 and state == 0:
+                    held_back = 0
+                elif m.St != 1:
+                    held_back = None
+                elif held_back is not None and pull > m.QD - 0.5:
+                    held_back += (m.TimeUS - before_us) * 1.0e-6
+                if m.St == 1 and m.Ctl & 1 and abs(att.Roll) < 45:
+                    f.highest_limit = max(f.highest_limit, m.NT / m.NW)
+                if m.St == 2 and state != 2:
+                    unload_us = m.TimeUS
+                elif m.St != 2 and state == 2:
+                    f.unloads.append((m.TimeUS - unload_us) * 1.0e-6)
+                if m.St == 2 and m.Ctl & 1 and abs(att.Roll) > 10 and att.Roll * rolling < 0:
+                    f.high_wing += 1
+                    f.helped += aileron * rolling > 0
+                if m.St == 2:
+                    f.elevators.append(elevator)
+                    if state == 3:
+                        f.again += 1
+                    elif state < 2:
+                        f.drops += 1
+                state = m.St
+            elif m.Name == "PTCH2SRV_RMAX_DN":
+                rmax_dn = m.Value
+            elif m.Name == "RLL2SRV_RMAX":
+                rmax_roll = m.Value
+            elif m.Name == "STALL_RECOVERY" and int(m.Value) != recovery:
+                recovery = int(m.Value)
+                if state >= 1 and m.TimeUS - last_us < 100000 and recovery >= 2:
+                    found[recovery].switched += 1
+                    switched_us = m.TimeUS
+
+    def _check_switched_on(self, found):
+        '''what it has only watched does not count once it may act'''
+        if found.switched != 1 or found.stale:
+            raise NotAchievedException("switched on in %u stalls, and took over with old evidence in %u" %
+                                       (found.switched, found.stale))
+
+    def StallRecovery(self):
+        '''recovery from a stall in which one wing drops'''
+        self.context_collect('STATUSTEXT')
+        self.set_parameters({
+            "STALL_PREVENTION": 0,
+            "STALL_RECOVERY": 2,
+            "ROLL_LIMIT_DEG": 45,
+            "PTCH_LIM_MAX_DEG": 14,
+        })
+
+        self.start_subtest("a wing that flies is left alone")
+        self.takeoff(alt=200, alt_max=600)
+        self.set_rc(3, 1700)
+        # slow ailerons, so that the bank overshoots ROLL_LIMIT_DEG at every reversal
+        servo_speed = self.get_parameter("SIM_SERVO_SPEED")
+        self.set_parameter("SIM_SERVO_SPEED", 0.45)
+        for mode in 'FBWA', 'FBWB', 'AUTOTUNE':
+            self.change_mode(mode)
+            for i in range(12):
+                self.set_rc_from_map({1: (1000, 2000)[i % 2], 2: (1000, 1500, 1700)[i % 3]}, quiet=True)
+                self.delay_sim_time((0.5, 1, 2)[i % 3], reason="stick reversal")
+        m = self.statustext_in_collections("Stall")
+        if m is not None:
+            raise NotAchievedException("recovery without a stall: %s" % m.text)
+        self.disarm_vehicle(force=True)
+        control = self._stall_recovery_log()[2].control
+        if control:
+            raise NotAchievedException("pull limited without a stall (%u STLR messages)" % control)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1000})
+        self.set_parameter("SIM_SERVO_SPEED", servo_speed)
+
+        self.customise_SITL_commandline([], model="plane-elevrev:@ROMFS/models/plane_wing_drop.json")
+        for msg in 'ATTITUDE', 'GLOBAL_POSITION_INT':
+            self.set_message_rate_hz(msg, 25)
+        self.takeoff(alt=300, alt_max=1000, timeout=120)
+        bank = {}
+        lost = {}
+        level = {}
+        announced = {0: 0, 1: 0, 2: 0, 4: 0}
+        # 4 is not one of the parameter's values and must do nothing
+        for recovery in (0, 1, 4, 2):
+            self.set_parameter("STALL_RECOVERY", recovery)
+            drops = []
+            for roll_pwm in (1100, 1900, 1100, 1900):
+                self.start_subtest("STALL_RECOVERY=%u, roll stick %u" % (recovery, roll_pwm))
+                drops.append(self._wing_drop(roll_pwm))
+                self.progress("STALL_RECOVERY=%u roll stick %u: bank %.0f deg, height lost %.0f m, over 20 deg for %.3s s" %
+                              (recovery, roll_pwm, *drops[-1]))
+                texts = ("Stall: ", "Stall over: ") if recovery in (1, 2) else ("Stall",)
+                if all(self.statustext_in_collections(text) is not None for text in texts):
+                    announced[recovery] += 1
+            # with 2, limiting the pull can keep the wing from dropping
+            bank[recovery], lost[recovery], level[recovery] = [
+                statistics.median([v for v in x if v is not None] or [0]) for x in zip(*drops)]
+            self.progress("STALL_RECOVERY=%u: median bank %.0f deg, height lost %.0f m, over 20 deg for %.1f s" %
+                          (recovery, bank[recovery], lost[recovery], level[recovery]))
+
+        # the pull has to stay limited, or the wing drops again as soon as it
+        # flies
+        held = collections.defaultdict(list)
+        in_time = False
+        for roll_pwm in (1000, 2000, 1000, 2000, 1000, 1000):
+            self.start_subtest("the pilot goes on pulling, roll stick %u" % roll_pwm)
+            held[roll_pwm].append(self._bank_with_sticks_held(roll_pwm))
+            in_time = in_time or self._pull_limited_in_time()
+            said = len([m for m in self.context_collection('STATUSTEXT') if m.text.startswith("Pull limited: ")])
+            self.progress("sticks held, roll stick %u: bank %.0f deg, 'Pull limited' said %u times" %
+                          (roll_pwm, held[roll_pwm][-1], said))
+            if roll_pwm == 1000 and said < 2:
+                # to the right it is the high wing that drops, past no roll limit
+                raise NotAchievedException("the pull was limited all the time, but that was said only %u times" % said)
+        for roll_pwm in held:
+            # one of them can be chance
+            if sorted(held[roll_pwm])[-2] > 75:
+                raise NotAchievedException("bank with the roll stick held at %u: %s deg" %
+                                           (roll_pwm, ", ".join("%.0f" % x for x in held[roll_pwm])))
+
+        # with the sticks held over to the left it is the low wing that drops.
+        # Limiting the pull in time can stop that. It does in 4 of 10 tries
+        self.start_subtest("the pull is limited before a wing drops")
+        tries = 4
+        while not in_time:
+            if tries == 16:
+                raise NotAchievedException("the pull was limited only after a wing had dropped, in %u tries" % tries)
+            self._stall_in_turn(1000)
+            self.wait_statustext("(Pull limited|Stall): ", regex=True, check_context=True, timeout=40)
+            in_time = self._pull_limited_in_time()
+            tries += 1
+        self.progress("the pull was limited in time after %u tries at most" % tries)
+
+        self.start_subtest("switched on in the middle of a stall")
+        self.set_parameter("STALL_RECOVERY", 1)
+        self._stall_in_turn(1100)
+        speedup = self.get_parameter("SIM_SPEEDUP")
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.wait_statustext("Stall: ", check_context=True, timeout=40)
+        self.set_parameter("STALL_RECOVERY", 2)
+        self.wait_statustext("Stall not over: ", check_context=True, timeout=1)
+        self.delay_sim_time(3, reason="see what it does")
+        self.set_parameter("SIM_SPEEDUP", speedup)
+
+        self.start_subtest("switched off in the middle of a recovery")
+        # in a left turn limiting the pull can keep the wing from dropping
+        self._stall_in_turn(1900)
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.wait_statustext("Stall: ", check_context=True, timeout=40)
+        self.set_parameter("STALL_RECOVERY", 0)
+        self.wait_statustext("Stall recovery stopped", check_context=True, timeout=1)
+        self.delay_sim_time(3, reason="see what it does")
+        self.set_parameter("SIM_SPEEDUP", speedup)
+
+        self.start_subtest("no new try soon after it gave up, and none by switching it on again")
+        self.set_parameter("STALL_RECOVERY", 2)
+        aileron = self.get_parameters(["SERVO1_MIN", "SERVO1_MAX", "SERVO1_TRIM"])
+        self._stall_in_turn(1900)
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.wait_statustext("Stall: ", check_context=True, timeout=40)
+        # with the aileron jammed the way it rolls, taking the load off the
+        # wing cannot stop the roll
+        jam_pwm = 1150 if self.statustext_in_collections("Stall: left") is not None else 1850
+        self.set_parameters({"SERVO1_MIN": jam_pwm-10, "SERVO1_MAX": jam_pwm+10, "SERVO1_TRIM": jam_pwm})
+        self.wait_statustext("Stall recovery gave up: ", check_context=True, timeout=5)
+        self.context_clear_collection('STATUSTEXT')
+        self.set_parameter("STALL_RECOVERY", 1)
+        self.set_parameter("STALL_RECOVERY", 2)
+        self.delay_sim_time(4, reason="see if it starts again")
+        again = self.statustext_in_collections("Stall: ")
+        self.set_parameters(aileron)
+        self.set_parameter("SIM_SPEEDUP", speedup)
+        if again is not None:
+            raise NotAchievedException("it started again soon after it gave up: %s" % again.text)
+
+        self.start_subtest("a recovery that does not succeed ends")
+        self.set_parameter("LOG_FILE_RATEMAX", 0)  # some of this takes only a tenth of a second
+        for limit in 45, 65:
+            self.set_parameter("ROLL_LIMIT_DEG", limit)
+            for i in range(10):
+                # now and then the aircraft spirals down instead
+                self._stall_in_turn(1000)
+                self.set_parameter("SIM_SPEEDUP", 1)
+                if self._recovery_starts(15):
+                    break
+                self.set_parameter("SIM_SPEEDUP", speedup)
+            # with ailerons that stay in the middle the aircraft cannot roll level
+            self.set_parameters({"SERVO1_MIN": 1499, "SERVO1_MAX": 1501, "SERVO1_TRIM": 1500})
+            m = self.wait_statustext("Stall (over|recovery (timeout|gave up)): ", regex=True, check_context=True, timeout=10)
+            self.progress("without ailerons, roll limit %u: %s" % (limit, m.text))
+            self.set_parameters(aileron)
+            self.set_parameter("SIM_SPEEDUP", speedup)
+            self._check_no_ground_contact()
+        self.set_parameter("ROLL_LIMIT_DEG", 45)
+
+        self.start_subtest("the limit on the pull keeps to PTCH2SRV_RMAX_DN, but a recovery rolls faster than RLL2SRV_RMAX")
+        self.set_parameters({"PTCH2SRV_RMAX_DN": 10, "RLL2SRV_RMAX": 30})
+        for i in range(3):
+            self._stall_in_turn(1000)
+            self.wait_statustext("(Pull limited|Stall): ", regex=True, check_context=True, timeout=40)
+        self.set_parameters({"PTCH2SRV_RMAX_DN": 0, "RLL2SRV_RMAX": 0})
+
+        self.start_subtest("AUTOTUNE does not learn from a stall")
+        airspeed_min = self.get_parameter("AIRSPEED_MIN")
+        self.set_parameter("AIRSPEED_MIN", 7)  # it does not learn below that anyway
+        self._stall_in_turn(1900, mode='AUTOTUNE')
+        self.wait_statustext("Stall over: ", check_context=True, timeout=60)
+        self.set_parameter("AIRSPEED_MIN", airspeed_min)
+
+        self.start_subtest("MANUAL takes over at once")
+        self._stall_in_turn(1900)
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.wait_statustext("Stall: ", check_context=True, timeout=40)
+        self.change_mode('MANUAL')
+        self.wait_statustext("Stall recovery stopped", check_context=True, timeout=1)
+        self.disarm_vehicle(force=True)
+
+        for recovery in (0, 1, 4):
+            if bank[recovery] < 75:
+                raise NotAchievedException("test setup: STALL_RECOVERY=%u and only %.0f deg of bank" %
+                                           (recovery, bank[recovery]))
+        # a mild drop can go unnoticed, and with 2 limiting the pull can stop
+        # one before it is announced
+        if announced[0] or announced[4] or announced[1] < len(drops) - 1 or not announced[2]:
+            raise NotAchievedException("wing drops announced for each STALL_RECOVERY: %s" % announced)
+        if bank[2] > 0.8 * bank[0]:
+            raise NotAchievedException("bank not cut by the recovery (%.0f to %.0f deg)" % (bank[0], bank[2]))
+        if level[2] > 1.5:
+            raise NotAchievedException("the recovery took %.1f s to roll level" % level[2])
+        if lost[2] > lost[0]:
+            raise NotAchievedException("the recovery costs height (%.0f to %.0f m)" % (lost[0], lost[2]))
+
+        found = self._stall_recovery_log()
+        control = {recovery: found[recovery].control for recovery in (0, 1, 2, 4)}
+        if control[0] or control[1] or control[4] or not control[2]:
+            raise NotAchievedException("STLR messages with the recovery in control, for each STALL_RECOVERY: %s" % control)
+        # the pull-out must not take the wing back to where it drops
+        drops = found[2].drops
+        again = found[2].again
+        self.progress("the wing dropped %u times, and %u times again in the pull-out" % (drops, again))
+        if again > 0.6 * drops:
+            raise NotAchievedException("the wing dropped again %u times in %u pull-outs" % (again, drops))
+        # it hands back with the wings nearly level and enough airspeed, gives
+        # up in the end, and does not pull while the lift points down
+        (banks, can_carry) = zip(*found[2].handed_back)
+        self.progress("%u times handed back, at %.0f deg of bank at most and with %.1f g to spare at least. Recoveries took "
+                      "%.1f s at most. Pull-outs with the lift pointing sideways or down: %u messages, too much pull in %u" %
+                      (len(banks), max(banks), min(can_carry), max(found[2].times), found[2].steep, found[2].steep_pull))
+        if max(banks) > 25 or min(can_carry) < 1.1:
+            raise NotAchievedException("handed back too soon: %s" % found[2].handed_back)
+        if not 7.3 < max(found[2].times) < 8.3:
+            raise NotAchievedException("the longest recovery took %.1f s" % max(found[2].times))
+        if found[2].steep < 5 or found[2].steep_pull > 0.1 * found[2].steep:
+            raise NotAchievedException("it pulls while the lift points down (%u of %u messages)" %
+                                       (found[2].steep_pull, found[2].steep))
+        # the load comes off for a second at most, a roll through level is
+        # stopped before the aircraft rolls level, and the limit on the pull
+        # does not stay
+        self.progress("load off the wing for %.1f s at most, ailerons that help the roll while the high wing drops: %u of %u "
+                      "messages, pull limited to %.2f of what the wing can carry at most" %
+                      (max(found[2].unloads), found[2].helped, found[2].high_wing, found[2].highest_limit))
+        if max(found[2].unloads) > 1.1:
+            raise NotAchievedException("the load was off the wing for %.1f s" % max(found[2].unloads))
+        if found[2].high_wing < 10 or found[2].helped > 0.2 * found[2].high_wing:
+            raise NotAchievedException("the ailerons help the roll while the high wing drops (%u of %u messages)" %
+                                       (found[2].helped, found[2].high_wing))
+        if found[2].highest_limit < 0.9:
+            raise NotAchievedException("the limit on the pull never rose above %.2f of what the wing can carry" %
+                                       found[2].highest_limit)
+        if not found[2].fast_rolls:
+            raise NotAchievedException("RLL2SRV_RMAX holds a recovery back")
+        if found[2].too_fast or found[2].tuned > 2:
+            raise NotAchievedException("the pull limit broke PTCH2SRV_RMAX_DN %u times, and AUTOTUNE learned from a stall "
+                                       "%u times" % (found[2].too_fast, found[2].tuned))
+        # the pilot holds the stick fully back while the wing drops
+        elevator = {recovery: statistics.mean(found[recovery].elevators) for recovery in (1, 2)}
+        text = "elevator while a wing drops: %.2f with report only, %.2f with the recovery" % (elevator[1], elevator[2])
+        self.progress(text)
+        if elevator[2] > min(0.2, elevator[1] - 0.5):
+            raise NotAchievedException(text)
+        self._check_switched_on(found[2])
+
+    def StallRecoveryAuto(self):
+        '''recovery from a wing drop in AUTO, with a pilot on the sticks (STICK_MIXING)'''
+        self.context_collect('STATUSTEXT')
+        self.set_parameters({
+            "STALL_PREVENTION": 0,
+            "STICK_MIXING": 1,
+            "ROLL_LIMIT_DEG": 45,
+            "PTCH_LIM_MAX_DEG": 14,
+        })
+        self.customise_SITL_commandline([], model="plane-elevrev:@ROMFS/models/plane_wing_drop.json")
+        for msg in 'ATTITUDE', 'GLOBAL_POSITION_INT':
+            self.set_message_rate_hz(msg, 25)
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 50000, 0, 300),
+        ])
+        self.takeoff(alt=300, alt_max=1000, timeout=120)
+        bank = {}
+        lost = {}
+        for recovery in (1, 2):
+            self.set_parameter("STALL_RECOVERY", recovery)
+            drops = []
+            for roll_pwm in (1000, 2000, 1000, 2000):
+                self.start_subtest("STALL_RECOVERY=%u in AUTO, roll stick %u" % (recovery, roll_pwm))
+                drops.append(self._wing_drop(roll_pwm, mode='AUTO'))
+                self.progress("STALL_RECOVERY=%u roll stick %u: bank %.0f deg, height lost %.0f m, over 20 deg for %.3s s" %
+                              (recovery, roll_pwm, *drops[-1]))
+            bank[recovery], lost[recovery], level = [
+                statistics.median([v for v in x if v is not None] or [0]) for x in zip(*drops)]
+        if bank[1] < 75:
+            raise NotAchievedException("test setup: only %.0f deg of bank with report only" % bank[1])
+        # until the sticks are let go of, the aircraft loses height either way
+        if bank[2] > 0.8 * bank[1] or lost[2] > lost[1] + 5:
+            raise NotAchievedException("bank %.0f deg and %.0f m lost with the recovery, %.0f deg and %.0f m without" %
+                                       (bank[2], lost[2], bank[1], lost[1]))
+        # the sticks are still held over then
+        if level > 1.5:
+            raise NotAchievedException("the recovery took %.1f s to roll level" % level)
+
+        self.start_subtest("switched on while the pull is still watched after a stall")
+        self.set_parameter("STALL_RECOVERY", 1)
+        self._stall_in_turn(1000, mode='AUTO')
+        speedup = self.get_parameter("SIM_SPEEDUP")
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.wait_statustext("Stall: ", check_context=True, timeout=60)
+        self.set_rc_from_map({1: 1500, 2: 1500}, quiet=True)
+        self.wait_statustext("Stall (not )?over: ", regex=True, check_context=True, timeout=20)
+        self.set_parameter("STALL_RECOVERY", 2)
+        self.delay_sim_time(3, reason="see what it does")
+        self.set_parameter("SIM_SPEEDUP", speedup)
+
+        self.start_subtest("a pilot who pushes is not held back")
+        self._stall_in_turn(1000, mode='AUTO')
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.wait_statustext("(Stall over|Pull limited): ", regex=True, check_context=True, timeout=60)
+        self.set_rc_from_map({1: 1500, 2: 2000}, quiet=True)
+        self.delay_sim_time(2, reason="push")
+        self.set_rc_from_map({2: 1500}, quiet=True)
+        self.disarm_vehicle(force=True)
+
+        # over the time in which the pull is limited and the pilot wants
+        # the nose down, the pitch controller must not raise it
+        dfreader = self.dfreader_for_current_onboard_log()
+        rates = []
+        last = {}
+        while True:
+            m = dfreader.recv_match(type=['STLR', 'ATT', 'PIDP'])
+            if m is None:
+                break
+            last[m.get_type()] = m
+            if m.get_type() != 'STLR' or m.St != 1 or not m.Ctl & 1 or len(last) < 3:
+                continue
+            if abs(last['ATT'].Roll) < 20 and last['ATT'].DesPitch < last['ATT'].Pitch - 5:
+                rates.append(last['PIDP'].Tar)
+        if len(rates) < 5:
+            raise NotAchievedException("test setup: the pilot did not push while the pull was limited (%u)" % len(rates))
+        self.progress("pitch rates asked for while the pilot pushes: median %.0f deg/s, highest %.0f deg/s" %
+                      (statistics.median(rates), max(rates)))
+        if statistics.median(rates) > -5:
+            raise NotAchievedException("the pull limit works against the pilot (%.0f deg/s)" % statistics.median(rates))
+
+        found = self._stall_recovery_log()
+        if found[1].control:
+            raise NotAchievedException("in control with report only (%u STLR messages)" % found[1].control)
+        # the pilot has to hear soon that the pull is too hard
+        for recovery in (1, 2):
+            text = "STALL_RECOVERY=%u: a pull that is too hard was announced after %s s" % (
+                recovery, ", ".join("%.1f" % t for t in found[recovery].warned) or "no")
+            self.progress(text)
+            if max(found[recovery].warned, default=60) > 1:
+                raise NotAchievedException(text)
+        # after a recovery the aircraft can be low, and TECS has to know it
+        kept = found[2].height_kept[:4]
+        self.progress("after a recovery, how far TECS and the aircraft are from the height of the mission: %s" %
+                      ", ".join("%.1f and %.1f m" % x for x in kept))
+        tecs_off = [tecs for (tecs, aircraft) in kept if aircraft > 1.5]
+        if tecs_off and statistics.median(tecs_off) > 0.5:
+            raise NotAchievedException("TECS gave up the height of the mission")
+        # TECS starts with fresh integrators after a recovery, and only then.
+        # Now and then one passes through zero by itself
+        resets = [found[recovery].tecs_resets for recovery in (1, 2)]
+        if resets[0] > 1 or resets[1] < 3:
+            raise NotAchievedException("TECS reset after %u stalls with report only, %u with the recovery" % tuple(resets))
+        self._check_switched_on(found[2])
+
+    def _jam_aileron(self, roll_pwm, jam_pwm, pitch_pwm=1250):
+        '''jam the aileron for 5 seconds in a turn, or let it work the wrong way
+        round (jam_pwm None). Returns the most height lost at any time, and how
+        many times the stall recovery started'''
+        if jam_pwm is None:
+            fault = {"SERVO1_REVERSED": 1 - self.get_parameter("SERVO1_REVERSED")}
+        else:
+            fault = {"SERVO1_MIN": jam_pwm-10, "SERVO1_MAX": jam_pwm+10, "SERVO1_TRIM": jam_pwm}
+        aileron = self.get_parameters(list(fault.keys()))
+        self._climb_and_level_off(300)
+        self.change_mode('FBWA')
+        self.context_clear_collection('STATUSTEXT')
+        self.set_rc_from_map({1: roll_pwm, 2: pitch_pwm, 3: 1300}, quiet=True)
+        self.delay_sim_time(1.5, reason="roll into a turn")
+        self.set_parameters(fault)
+        highest = None
+        lost = 0
+        tstart = self.get_sim_time()
+        jammed = True
+        while self.get_sim_time_cached() - tstart < 20:
+            if jammed and self.get_sim_time_cached() - tstart > 5:
+                self.set_parameters(aileron)
+                self.set_rc_from_map({1: 1500, 2: 1500, 3: 1800}, quiet=True)
+                jammed = False
+            alt = self.assert_receive_message('GLOBAL_POSITION_INT').relative_alt * 0.001
+            highest = alt if highest is None else max(highest, alt)
+            lost = max(lost, highest - alt)
+        self._check_no_ground_contact()
+        texts = [m.text for m in self.context_collection('STATUSTEXT')]
+        starts = len([x for x in texts if x.startswith("Stall: ")])
+        gave_up = len([x for x in texts if x.startswith("Stall recovery gave up: ")])
+        text = "the recovery started %u times and gave up %u times" % (starts, gave_up)
+        self.progress("height lost %.0f m, %s" % (lost, text))
+        if starts > 1 or gave_up != starts:
+            raise NotAchievedException(text)
+        return lost, starts
+
+    def _wait_for_attitude(self, reached):
+        '''wait for the first ATTITUDE message for which reached() is true'''
+        m = self.assert_receive_message('ATTITUDE')
+        start_ms = m.time_boot_ms
+        while not reached(m):
+            if m.time_boot_ms - start_ms > 20000:
+                raise NotAchievedException("the attitude to go on from was not reached (roll %.0f, pitch %.0f deg)" %
+                                           (math.degrees(m.roll), math.degrees(m.pitch)))
+            m = self.assert_receive_message('ATTITUDE')
+
+    def _switch_on_in_a_roll(self, roll_pwm, jam_pwm):
+        '''jam the aileron and set STALL_RECOVERY to 2 while the aircraft rolls'''
+        aileron = self.get_parameters(["SERVO1_MIN", "SERVO1_MAX", "SERVO1_TRIM"])
+        speedup = self.get_parameter("SIM_SPEEDUP")
+        self.set_parameter("STALL_RECOVERY", 0)
+        self._climb_and_level_off(300)
+        self.change_mode('FBWA')
+        self.set_rc_from_map({1: roll_pwm, 2: 1750, 3: 1300}, quiet=True)
+        self.delay_sim_time(1.5, reason="roll into a turn")
+        self.set_parameter("SIM_SPEEDUP", 1)
+        self.set_parameters({"SERVO1_MIN": jam_pwm-10, "SERVO1_MAX": jam_pwm+10, "SERVO1_TRIM": jam_pwm})
+        way = 1 if jam_pwm > 1500 else -1
+        self._wait_for_attitude(lambda m: way * m.roll >= math.radians(30))
+        self.set_parameter("STALL_RECOVERY", 2)
+        self.delay_sim_time(0.2, reason="see what it does")
+        self.set_parameters(aileron)
+        self.set_parameter("SIM_SPEEDUP", speedup)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1800}, quiet=True)
+        self.delay_sim_time(10, reason="fly on")
+        self._check_no_ground_contact()
+
+    def _turn_on_its_back(self, nose, watch=8):
+        '''put the aircraft on its back in ACRO, lower the nose to this pitch, and let
+        FBWA go on from there for watch seconds'''
+        self.change_mode('ACRO')
+        self.set_rc_from_map({1: 2000, 2: 1500, 3: 1500}, quiet=True)
+        self._wait_for_attitude(lambda m: abs(m.roll) >= math.radians(150))
+        self.set_rc_from_map({1: 1500, 2: 1000}, quiet=True)
+        self._wait_for_attitude(lambda m: m.pitch <= math.radians(nose))
+        self.set_rc_from_map({1: 1500, 2: 1500}, quiet=True)
+        self.change_mode('FBWA')
+        self.delay_sim_time(watch, reason="come out of the dive")
+
+    def _dive_on_its_back(self, give_up, recovery, nose):
+        '''let the aircraft dive on its back with the nose at this pitch. With give_up
+        right after a recovery that gave up. recovery is STALL_RECOVERY from
+        then on. Returns true if it gave up'''
+        # slow enough to stay there for a while
+        slow = {"SIM_SPEEDUP": 5, "ACRO_PITCH_RATE": 60, "RLL2SRV_RMAX": 40}
+        before = self.get_parameters(list(slow.keys()) + ["SERVO1_REVERSED", "STALL_RECOVERY"])
+        self._climb_and_level_off(300)
+        self.change_mode('FBWA')
+        self.context_clear_collection('STATUSTEXT')
+        self.set_parameters(slow)
+        if give_up:
+            self.set_rc_from_map({1: 1000, 2: 1250, 3: 1300}, quiet=True)
+            self.delay_sim_time(1.5, reason="roll into a turn")
+            self.set_parameter("SERVO1_REVERSED", 1 - before["SERVO1_REVERSED"])
+            tstart = self.get_sim_time()
+            while (self.statustext_in_collections("Stall recovery gave up: ") is None and
+                   self.get_sim_time_cached() - tstart < 5):
+                self.assert_receive_message('ATTITUDE')
+            self.set_parameter("SERVO1_REVERSED", before["SERVO1_REVERSED"])
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500}, quiet=True)
+            self.delay_sim_time(2.5, reason="come out of that, the recovery pauses for 10 seconds")
+        gave_up = self.statustext_in_collections("Stall recovery gave up: ") is not None
+        self.set_parameter("STALL_RECOVERY", recovery)
+        self._turn_on_its_back(nose)
+        self.set_parameters(before)
+        self._check_no_ground_contact()
+        return gave_up
+
+    def _pitch_rates_on_its_back(self):
+        '''for each time FBWA took over from ACRO in the current log: pitch, and the
+        pitch rate FBWA asked for, while the aircraft was on its back, and in
+        how many STLR messages the push was forbidden'''
+        dives = []
+        mode = None
+        att = None
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type=['MODE', 'ATT', 'PIDP', 'STLR'])
+            if m is None:
+                return dives
+            if m.get_type() == 'MODE':
+                if mode is not None and mode.ModeNum == 4 and m.ModeNum == 5:
+                    dives.append([[], 0])
+                mode = m
+            elif m.get_type() == 'ATT':
+                att = m
+            elif m.get_type() == 'STLR':
+                if dives and mode.ModeNum == 5 and m.Ctl & 4:
+                    dives[-1][1] += 1
+            elif dives and mode.ModeNum == 5 and abs(att.Roll) > 95 and m.TimeUS - mode.TimeUS > 50000:
+                # the first message can still be from the mode before
+                dives[-1][0].append((att.Pitch, m.Tar))
+
+    def _pull_limited_in_jams(self):
+        '''for each jam in the current log, how many STLR messages say that the pull was limited'''
+        counts = []
+        trim = self.get_parameter("SERVO1_TRIM")
+        jammed = False
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type=['PARM', 'STLR'])
+            if m is None:
+                return counts
+            if m.get_type() == 'STLR':
+                if jammed and m.St == 1 and m.Ctl & 1:
+                    counts[-1] += 1
+            elif m.Name == "SERVO1_TRIM":
+                if m.Value != trim and not jammed:
+                    counts.append(0)
+                jammed = m.Value != trim
+
+    def StallRecoveryModes(self):
+        '''where the stall recovery must not start'''
+        self.context_collect('STATUSTEXT')
+        self.set_parameters({
+            "STALL_PREVENTION": 0,
+            "STALL_RECOVERY": 2,
+            "ROLL_LIMIT_DEG": 45,
+            "RC9_OPTION": 43,  # inverted flight
+        })
+        self.set_message_rate_hz('ATTITUDE', 25)
+        self.upload_simple_relhome_mission([
+            (mavutil.mavlink.MAV_CMD_NAV_LAND, 50000, 0, 0),
+        ])
+        self.takeoff(alt=300, alt_max=1000, timeout=120)
+        self.set_parameters({
+            "AIRSPEED_MIN": 20,  # the wing always carries enough for a stall
+            "TKOFF_ALT": 3000,   # a climb that does not end
+            "TKOFF_THR_MAX": 30, # and stays slow, for full aileron at once
+        })
+        speedup = self.get_parameter("SIM_SPEEDUP")
+        # ailerons that work the wrong way round make the roll get faster and
+        # faster. Wherever the recovery is allowed that starts it
+        for (state, mode, allowed) in (
+                ("FBWA", 'FBWA', True),
+                ("a climb in TAKEOFF", 'TAKEOFF', False),
+                ("a landing approach in AUTO", 'AUTO', False),
+                ("inverted flight", 'FBWA', False),
+                ("STABILIZE", 'STABILIZE', False),
+                ("TRAINING", 'TRAINING', False),
+                ("ACRO", 'ACRO', False),
+                ("FBWA again", 'FBWA', True),
+        ):
+            for roll_pwm in 1000, 2000:
+                self.start_subtest("ailerons reversed in %s, roll stick %u" % (state, roll_pwm))
+                self._climb_and_level_off(400)
+                self.change_mode('FBWA')
+                self.set_rc_from_map({1: roll_pwm, 2: 1300, 3: 1600}, quiet=True)
+                self.delay_sim_time(1.5, reason="roll into a turn")
+                self.set_parameter("SIM_SPEEDUP", 5)
+                self.context_clear_collection('STATUSTEXT')
+                if state == "inverted flight":
+                    self.set_rc_from_map({2: 1700, 9: 2000}, quiet=True)
+                elif mode in ('TAKEOFF', 'AUTO'):
+                    # the flight mode sets the pitch there. Without a pull from a
+                    # low nose the load is off the wing before the ailerons are
+                    # fully over
+                    self.change_mode(mode)
+                    self.set_rc(2, 2000)
+                    self.delay_sim_time(1, reason="lower the nose")
+                    self.set_rc_from_map({1: 3000 - roll_pwm, 2: 1000}, quiet=True)
+                else:
+                    self.set_rc(1, 3000 - roll_pwm)
+                    self.change_mode(mode)
+                self.set_parameter("SERVO1_REVERSED", 1)
+                started = self._recovery_starts(2)
+                self.set_parameter("SERVO1_REVERSED", 0)
+                self.set_parameter("SIM_SPEEDUP", speedup)
+                self.set_rc_from_map({1: 1500, 2: 1500, 9: 1000}, quiet=True)
+                self._check_no_ground_contact()
+                text = "%s: the recovery %s" % (state, "started" if started else "did not start")
+                self.progress(text)
+                if started != allowed:
+                    raise NotAchievedException(text)
+
+        # after it gave up it waits until the aircraft has flown for 10 s
+        # without rolling against its ailerons
+        aileron = self.get_parameters(["SERVO1_MIN", "SERVO1_MAX", "SERVO1_TRIM"])
+
+        def reverse_ailerons_in_a_turn():
+            self.set_rc_from_map({1: 1000, 2: 1300, 3: 1600}, quiet=True)
+            self.delay_sim_time(3, reason="settle in a turn")
+            self.context_clear_collection('STATUSTEXT')
+            self.set_parameter("SERVO1_REVERSED", 1)
+            tstart = self.get_sim_time_cached()
+            started = False
+            bank = 0
+            while not started and bank < 120 and self.get_sim_time_cached() - tstart < 5:
+                bank = abs(math.degrees(self.assert_receive_message('ATTITUDE').roll))
+                started = self.statustext_in_collections("Stall: ") is not None
+            self.set_parameter("SERVO1_REVERSED", 0)
+            self.set_rc_from_map({1: 1500, 2: 1500}, quiet=True)
+            self.progress("the recovery %s" % ("started" if started else "did not start"))
+            return started
+
+        def starts_after_a_while():
+            # now and then the aircraft rolls the way that takes the load off
+            for tries in range(5):
+                self.delay_sim_time(12, reason="fly without rolling against the ailerons")
+                if reverse_ailerons_in_a_turn():
+                    return True
+            return False
+
+        self.start_subtest("no new try soon after the aircraft has stopped rolling")
+        self._climb_and_level_off(600)
+        self.change_mode('FBWA')
+        self.set_parameter("SIM_SPEEDUP", 5)
+        if not starts_after_a_while():
+            raise NotAchievedException("test setup: no recovery with reversed ailerons")
+        self.set_parameters({"SERVO1_MIN": 1840, "SERVO1_MAX": 1860, "SERVO1_TRIM": 1850})
+        self.wait_statustext("Stall recovery gave up: ", check_context=True, timeout=5)
+        self.delay_sim_time(8, reason="roll on with the aileron jammed")
+        self.set_parameters(aileron)
+        # each of these rolls begins less than 10 s after the last one
+        for tries in range(5):
+            tstart = self.get_sim_time()
+            self.delay_sim_time(3, reason="fly on")
+            if reverse_ailerons_in_a_turn() and self.get_sim_time_cached() - tstart < 10:
+                raise NotAchievedException("it started again less than 10 s after the last roll")
+        if not starts_after_a_while():
+            raise NotAchievedException("it does not start again after the pause")
+        self.set_parameter("SIM_SPEEDUP", speedup)
+        self._check_no_ground_contact()
+
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1800})
+        self.change_mode('FBWA')
+        self.delay_sim_time(5, reason="fly on")
+        self.disarm_vehicle(force=True)
+
+    def StallRecoveryJam(self):
+        '''an aircraft with a jammed aileron rolls against its ailerons, too. The stall
+        recovery must not take that for a wing that drops, or give up soon'''
+        self.context_collect('STATUSTEXT')
+        self.set_parameters({
+            "STALL_PREVENTION": 0,
+            "ROLL_LIMIT_DEG": 45,
+        })
+        for msg in 'ATTITUDE', 'GLOBAL_POSITION_INT':
+            self.set_message_rate_hz(msg, 25)
+        self.takeoff(alt=300, alt_max=1000, timeout=120)
+        jams = (
+            (1000, 1850), (2000, 1150), (1000, 1150), (2000, 1850),  # full
+            (1000, 1700), (2000, 1300), (1000, 1300), (2000, 1700),  # half
+        )
+        lost = collections.defaultdict(list)
+        total = 0
+        for (roll_pwm, jam_pwm) in jams:
+            for recovery in (0, 2):
+                self.set_parameter("STALL_RECOVERY", recovery)
+                self.start_subtest("STALL_RECOVERY=%u, roll stick %u, aileron jammed at %u" % (recovery, roll_pwm, jam_pwm))
+                (loss, starts) = self._jam_aileron(roll_pwm, jam_pwm)
+                lost[recovery].append(loss)
+                total += starts
+        # once is chance
+        if total > 1:
+            raise NotAchievedException("the recovery started %u times with a jammed aileron" % total)
+        more = [b - a for (a, b) in zip(lost[0], lost[2])]
+        text = "height lost with STALL_RECOVERY=2 and not with 0: %s m" % ", ".join("%.0f" % x for x in more)
+        self.progress(text)
+        if statistics.mean(more) > 5:
+            raise NotAchievedException(text)
+
+        # an aileron that works the wrong way round makes the roll get faster
+        # and faster. With an AIRSPEED_MIN at which the wing carries enough for
+        # a stall, the recovery starts. It has to give up
+        airspeed_min = self.get_parameter("AIRSPEED_MIN")
+        self.set_parameter("AIRSPEED_MIN", 13)
+        reversed_ailerons = ((1000, None), (2000, None))
+        total = 0
+        for (roll_pwm, jam_pwm) in reversed_ailerons:
+            self.start_subtest("roll stick %u, aileron reversed" % roll_pwm)
+            (loss, starts) = self._jam_aileron(roll_pwm, jam_pwm)
+            total += starts
+        if total == 0:
+            raise NotAchievedException("test setup: no recovery with a reversed aileron")
+
+        # when the recovery has given up, an aircraft on its back with the nose
+        # far down has to roll upright before the nose comes up. The flight mode
+        # would push there, and it still does in all other cases
+        dives = []
+        for (give_up, recovery, nose, pushes) in (
+                (False, 2, -60, True),
+                (True, 1, -60, True),
+                (True, 2, -15, True),
+                (True, 2, -60, False),
+                (True, 2, -60, False)):
+            for tries in range(4):
+                self.start_subtest("on its back, nose at %d deg, STALL_RECOVERY=%u, gave up before: %s" %
+                                   (nose, recovery, give_up))
+                if self._dive_on_its_back(give_up, recovery, nose) == give_up:
+                    dives.append((nose, pushes))
+                    break
+                dives.append(None)
+            else:
+                raise NotAchievedException("test setup: the recovery does not give up")
+
+        # far above AIRSPEED_MIN the wing would carry several times the weight
+        # before it stalls
+        self.set_parameter("AIRSPEED_MIN", 7)
+        for (roll_pwm, jam_pwm) in ((1000, 1850), (2000, 1150)) + reversed_ailerons:
+            self.start_subtest("a wing that carries little is not stalled, roll stick %u, aileron at %s" % (roll_pwm, jam_pwm))
+            (loss, starts) = self._jam_aileron(roll_pwm, jam_pwm, pitch_pwm=1500)
+            if starts:
+                raise NotAchievedException("recovery with little load on the wing")
+        # a roll that it has not seen begin is not one that gets faster
+        for (roll_pwm, jam_pwm) in ((1000, 1700), (2000, 1300), (1000, 1700)):
+            self.start_subtest("switched on in the middle of a roll, aileron jammed at %u" % jam_pwm)
+            self._switch_on_in_a_roll(roll_pwm, jam_pwm)
+        self.disarm_vehicle(force=True)
+
+        rates = self._pitch_rates_on_its_back()
+        if len(rates) != len(dives):
+            raise NotAchievedException("test setup: %u dives in the log, %u flown" % (len(rates), len(dives)))
+        for (dive, (asked_for, forbidden)) in zip(dives, rates):
+            if dive is None:
+                continue
+            (nose, pushes) = dive
+            (low, high) = (-90, -48) if nose < -45 else (-40, -5)
+            lowest = min([rate for (pitch, rate) in asked_for if low < pitch < high] or [math.nan])
+            text = ("on its back, nose at %d deg: lowest pitch rate asked for %.0f deg/s, push forbidden in %u STLR messages" %
+                    (nose, lowest, forbidden))
+            self.progress(text)
+            if math.isnan(lowest):
+                raise NotAchievedException("test setup: not on its back for long enough, nose at %d deg" % nose)
+            if (pushes and lowest > -20) or (not pushes and lowest < -1):
+                raise NotAchievedException("%s, the flight mode %s push" % (text, "may" if pushes else "must not"))
+            if not pushes and not forbidden:
+                raise NotAchievedException("%s, the log does not say that it must not push" % text)
+
+        # half jammed against the turn, or with little load, the load on the
+        # wing still rises with the pull. Then limiting the pull only costs
+        # height
+        counts = self._pull_limited_in_jams()
+        if len(counts) != 2 * len(jams) + 5:
+            raise NotAchievedException("test setup: %u jams in the log" % len(counts))
+        limited = [counts[2 * i + 1] for i in range(len(jams)) if jams[i] in ((1000, 1700), (2000, 1300))] + counts[-5:-3]
+        self.progress("STLR messages with the pull limited in jams in which the wing answers the pull: %s" % limited)
+        self.progress("the same after it was switched on in the middle of a roll: %s" % counts[-3:])
+        # wherever it does start, it has to end soon
+        if len([x for x in counts if x > 6]) > 1:
+            raise NotAchievedException("the pull stayed limited in jams: %s STLR messages" % counts)
+        # now and then it happens for a moment, but not every time
+        if all(limited) or all(counts[-3:]):
+            raise NotAchievedException("pull limited without a stall: %s, and after it was switched on: %s" %
+                                       (limited, counts[-3:]))
+
+        # heavier aircraft roll less quickly than the default plane. In one the
+        # roll takes longer to get to a steady rate, in the other it is there
+        # before the ailerons are over
+        self.set_parameter("STALL_RECOVERY", 2)
+        for (model, speed, jams) in (
+                ("plane_weak_ailerons", airspeed_min, ((1000, 1850, 1250), (2000, 1150, 1250))),
+                ("plane_long_wing", 13, ((1000, 1150, 1250), (2000, 1850, 1250)))):
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1000})
+            self.set_parameter("AIRSPEED_MIN", speed)
+            self.customise_SITL_commandline([], model="plane-elevrev:@ROMFS/models/%s.json" % model)
+            self.set_message_rate_hz('GLOBAL_POSITION_INT', 25)
+            self.takeoff(alt=300, alt_max=1000, timeout=120)
+            total = 0
+            for (roll_pwm, jam_pwm, pitch_pwm) in jams + ((1000, 1300, 1100), (2000, 1800, 1100)):
+                self.start_subtest("%s, roll stick %u, aileron jammed at %u" % (model, roll_pwm, jam_pwm))
+                (loss, starts) = self._jam_aileron(roll_pwm, jam_pwm, pitch_pwm=pitch_pwm)
+                total += starts
+            # once is chance
+            if total > 1:
+                raise NotAchievedException("%s: the recovery started %u times with a jammed aileron" % (model, total))
+            self.disarm_vehicle(force=True)
+
+    def _spin_until_it_runs_out_of_time(self, roll_pwm):
+        '''stall and hold the sticks there. Returns true once a recovery has run
+        out of time, false if none did before the aircraft got too low'''
+        self._climb_and_level_off(600)
+        self.change_mode('FBWA')
+        self.context_clear_collection('STATUSTEXT')
+        self.set_rc_from_map({1: roll_pwm, 2: 1000, 3: 1000}, quiet=True)
+        while self.assert_receive_message('GLOBAL_POSITION_INT').relative_alt > 400000:
+            if [m for m in self.context_collection('STATUSTEXT') if m.text.startswith("Stall recovery timeout: ")]:
+                return True
+        return False
+
+    def _recoveries_out_of_time(self):
+        '''for each recovery in the current log that ran out of time while the wing
+        still dropped: after how many seconds the next one started (None if
+        not within 10), and for these 10 seconds the pitch rates FBWA asked
+        for while the aircraft was on its back with the nose far down, and
+        the number of STLR messages with the push forbidden'''
+        ended = []
+        state = 0
+        change_us = 0
+        end_us = None
+        att = None
+        mode = None
+        dfreader = self.dfreader_for_current_onboard_log()
+        while True:
+            m = dfreader.recv_match(type=['MODE', 'MSG', 'ATT', 'PIDP', 'STLR'])
+            if m is None:
+                return ended
+            if end_us is not None and m.TimeUS - end_us > 10000000:
+                end_us = None
+            if m.get_type() == 'MODE':
+                mode = m
+            elif m.get_type() == 'ATT':
+                att = m
+            elif m.get_type() == 'MSG':
+                if m.Message.startswith("Stall recovery timeout: ") and m.TimeUS - change_us < 1900000:
+                    ended.append([None, [], 0])
+                    end_us = m.TimeUS
+            elif m.get_type() == 'STLR':
+                if m.St != state:
+                    state = m.St
+                    change_us = m.TimeUS
+                    if end_us is not None and state >= 2 and ended[-1][0] is None:
+                        ended[-1][0] = (m.TimeUS - end_us) * 1.0e-6
+                if end_us is not None and m.Ctl & 4:
+                    ended[-1][2] += 1
+            elif (end_us is not None and mode.ModeNum == 5 and m.TimeUS - mode.TimeUS > 50000 and
+                  abs(att.Roll) > 95 and att.Pitch < -48):
+                ended[-1][1].append(m.Tar)
+
+    def StallRecoverySpin(self):
+        '''an aircraft that spins, so that the wing still drops when the stall recovery
+        runs out of time. Then it must not start again soon, and the flight
+        mode must be free to push'''
+        self.context_collect('STATUSTEXT')
+        self.set_parameters({
+            "STALL_PREVENTION": 0,
+            "STALL_RECOVERY": 2,
+            "ROLL_LIMIT_DEG": 45,
+            "PTCH_LIM_MAX_DEG": 14,
+            "SCR_ENABLE": 1,
+            "AHRS_EKF_TYPE": 10,  # the EKF does not follow an attitude that changes at once
+        })
+        self.install_script_content_context("set_attitude.lua", '''
+-- when SCR_USER1 changes to 1 the simulated aircraft is on its back with the nose
+-- far down, when it changes to 2 it is level. It does not turn and flies at 20 m/s
+local attitudes = {{175, -65}, {0, 0}}
+local last = 0
+local function update()
+   local wanted = param:get('SCR_USER1')
+   local loc = ahrs:get_location()
+   if wanted ~= last and loc then
+      last = wanted
+      local attitude = attitudes[wanted]
+      if attitude then
+         local quat = Quaternion()
+         quat:from_euler(math.rad(attitude[1]), math.rad(attitude[2]), 0)
+         local velocity = Vector3f()
+         velocity:x(20)
+         quat:earth_to_body(velocity)
+         sim:set_pose(0, loc, quat, velocity, Vector3f())
+      end
+   end
+   return update, 20
+end
+return update, 1000
+''')
+        self.customise_SITL_commandline([], model="plane-elevrev:@ROMFS/models/plane_spin.json")
+        for msg in 'ATTITUDE', 'GLOBAL_POSITION_INT':
+            self.set_message_rate_hz(msg, 25)
+        self.takeoff(alt=300, alt_max=1000, timeout=120)
+
+        # that one recovery gave up does not count for the next ones
+        self.start_subtest("a recovery that gives up")
+        airspeed_min = self.get_parameter("AIRSPEED_MIN")
+        self.set_parameter("AIRSPEED_MIN", 13)
+        tries = 0
+        while not self._dive_on_its_back(True, 2, -60):
+            tries += 1
+            if tries > 4:
+                raise NotAchievedException("test setup: the recovery does not give up")
+        self.set_parameter("AIRSPEED_MIN", airspeed_min)
+
+        speedup = self.get_parameter("SIM_SPEEDUP")
+        spins = 0
+        tries = 0
+        while spins < 6:
+            tries += 1
+            if tries > 30:
+                raise NotAchievedException("test setup: only %u recoveries ran out of time" % spins)
+            attitude = 2
+            if self._spin_until_it_runs_out_of_time((2000, 1500)[tries % 2]):
+                spins += 1
+                attitude = 1
+                self.set_parameter("SIM_SPEEDUP", 5)
+                self.start_subtest("on its back after a recovery that ran out of time, number %u" % spins)
+                self.delay_sim_time(4, reason="see if it starts again")
+            self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500}, quiet=True)
+            self.set_parameter("SCR_USER1", attitude)
+            self.delay_sim_time(4, reason="fly on from there")
+            self.set_parameters({"SCR_USER1": 0, "SIM_SPEEDUP": speedup})
+            self._check_no_ground_contact()
+        self.disarm_vehicle(force=True)
+
+        found = self._recoveries_out_of_time()
+        if len(found) < 2:
+            raise NotAchievedException("test setup: only %u recoveries ran out of time while the wing still dropped" %
+                                       len(found))
+        (again, rates, forbidden) = zip(*found)
+        taken_over = len([x for x in rates if x])
+        rates = [rate for x in rates for rate in x]
+        self.progress("%u recoveries ran out of time while the wing still dropped. The next one started after %s s. On its "
+                      "back (after %u of them) FBWA asked for %.0f deg/s, push forbidden in %u STLR messages" %
+                      (len(found), again, taken_over, min(rates or [math.nan]), sum(forbidden)))
+        if [x for x in again if x is not None]:
+            raise NotAchievedException("it started again soon after it ran out of time: %s s" % (again,))
+        if taken_over < 2:
+            raise NotAchievedException("test setup: on its back with the nose far down only %u times" % taken_over)
+        if sum(forbidden) or min(rates) > -20:
+            raise NotAchievedException("the flight mode must push after a recovery that ran out of time")
 
     def _mean_airspeed(self, duration):
         '''mean VFR_HUD airspeed over duration seconds of sim time'''
@@ -8336,6 +9483,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.MAV_CMD_NAV_LOITER_TO_ALT,
             self.DeepStall,
             self.AcceleratedStallProtection,
+            self.StallRecovery,
+            self.StallRecoveryAuto,
+            self.StallRecoveryJam,
+            self.StallRecoveryModes,
+            self.StallRecoverySpin,
             self.StallGustMargin,
             self.WatchdogHome,
             self.LargeMissions,

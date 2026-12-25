@@ -1,0 +1,11 @@
+# The default SITL plane with the roll of an aircraft with a long wing: much
+# resistance to a roll and weak ailerons, for tests of stall recovery with a
+# jammed aileron. A roll gets to its steady rate at once.
+# Coefficients that are not here keep the default of libraries/SITL/SIM_Plane.h.
+
+{
+    "c_l_p": -1.7,
+    "c_l_b": 0.0,
+    "c_l_r": 0.4,
+    "c_l_deltaa": 0.13
+}

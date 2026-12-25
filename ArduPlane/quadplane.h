@@ -47,6 +47,7 @@ public:
     friend class SLT_Transition;
     friend class Tailsitter_Transition;
     friend class VTOL_Assist;
+    friend class StallRecovery;
 
     friend class Mode;
     friend class ModeManual;
