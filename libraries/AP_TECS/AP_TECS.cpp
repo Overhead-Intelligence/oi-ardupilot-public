@@ -331,9 +331,13 @@ void AP_TECS::update_50hz(void)
     uint64_t now = AP_HAL::micros64();
     float DT = (now - _update_50hz_last_usec) * 1.0e-6f;
     _flags.reset = DT > 1.0f;
+    // the climb rate filter works on barometer altitude, not on _height,
+    // which is relative to home
+    const float baro_alt = AP::baro().get_altitude();
     if (_flags.reset) {
         _climb_rate = 0.0f;
         _height_filter.dd_height = 0.0f;
+        _height_filter.height = baro_alt;
         DT = 0.02f; // when first starting TECS, use most likely time constant
         _vdot_filter.reset();
     }
@@ -344,12 +348,15 @@ void AP_TECS::update_50hz(void)
     if (_ahrs.get_velocity_NED(velned)) {
         // if possible use the EKF vertical velocity
         _climb_rate = -velned.z;
+        // keep the climb rate filter's states current, so that it starts
+        // from here if the velocity goes away in flight
+        _height_filter.height = baro_alt;
+        _height_filter.dd_height = 0.0f;
     } else {
         /*
           use a complimentary filter to calculate climb_rate. This is
           designed to minimise lag
          */
-        const float baro_alt = AP::baro().get_altitude();
         // Get height acceleration
         float hgt_ddot_mea = -(_ahrs.get_accel_ef().z + GRAVITY_MSS);
         // Perform filter calculation using backwards Euler integration
@@ -365,13 +372,7 @@ void AP_TECS::update_50hz(void)
         _climb_rate += integ2_input * DT;
 
         float integ3_input = _climb_rate + hgt_err * _hgtCompFiltOmega * 3.0f;
-        // If more than 1 second has elapsed since last update then reset the integrator state
-        // to the measured height
-        if (_flags.reset) {
-            _height_filter.height = _height;
-        } else {
-            _height_filter.height += integ3_input*DT;
-        }
+        _height_filter.height += integ3_input*DT;
     }
 
     // Update the speed estimate using a 2nd order complementary filter
