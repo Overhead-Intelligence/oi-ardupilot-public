@@ -100,6 +100,12 @@ void Plane::Log_Write_Control_Tuning()
         pitch = quadplane.ahrs_view->pitch_sensor;
     }
 #endif      
+    float throttle_dem = TECS_controller.get_throttle_demand();
+#if AP_ENERGYCONTROL_ENABLED
+    if (energy_control.active) {
+        throttle_dem = energy_controller.get_throttle_demand() * 100.0f;
+    }
+#endif
     struct log_Control_Tuning pkt = {
         LOG_PACKET_HEADER_INIT(LOG_CTUN_MSG),
         time_us         : AP_HAL::micros64(),
@@ -109,7 +115,7 @@ void Plane::Log_Write_Control_Tuning()
         pitch           : pitch,
         throttle_out    : SRV_Channels::get_output_scaled(SRV_Channel::k_throttle),
         rudder_out      : SRV_Channels::get_output_scaled(SRV_Channel::k_rudder),
-        throttle_dem    : TECS_controller.get_throttle_demand(),
+        throttle_dem    : throttle_dem,
         airspeed_estimate : est_airspeed,
         airspeed_estimate_status : (uint8_t)airspeed_estimate_type,
         EAS2TAS            : ahrs.get_EAS2TAS(),

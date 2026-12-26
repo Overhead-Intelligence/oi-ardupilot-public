@@ -935,6 +935,494 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.assert_current_onboard_log_contains_message("STLP")
         self.fly_home_land_and_disarm()
 
+    def _throttle_and_height_wander(self, duration):
+        '''sample VFR_HUD for duration seconds. Returns the standard deviations
+        of throttle in percent, each sample against the 3 seconds round it so
+        that only quick changes count, and of height in metres'''
+        throttle = []
+        height = []
+        tstart = self.get_sim_time()
+        while self.get_sim_time_cached() - tstart < duration:
+            m = self.mav.recv_match(type='VFR_HUD', blocking=True, timeout=1)
+            if m is None:
+                continue
+            throttle.append(m.throttle)
+            height.append(m.alt)
+        half = 15
+        if len(throttle) < 10 * half:
+            raise NotAchievedException("too few VFR_HUD samples (%u)" % len(throttle))
+
+        def deviation(values):
+            mean = sum(values) / len(values)
+            return math.sqrt(sum([(x - mean)**2 for x in values]) / len(values))
+
+        quick = [throttle[i] - sum(throttle[i-half:i+half+1]) / (2 * half + 1)
+                 for i in range(half, len(throttle) - half)]
+        return deviation(quick), deviation(height)
+
+    def EnergyController(self):
+        '''cruise flown by the energy controller (ENRG_ENABLE) in place of TECS'''
+        self.set_parameters({
+            "ENRG_ENABLE": 0,  # TECS flies until it takes over
+            "PTCH_TRIM_DEG": 5,  # which the vehicle adds to the pitch demand
+            "TRIM_THROTTLE": 25,  # half of what it takes, so that has to be learned
+            "SIM_WIND_SPD": 5,
+        })
+        self.set_message_rate_hz('VFR_HUD', 10)
+        self.takeoff(alt=100)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('LOITER')
+        self.delay_sim_time(30)
+
+        # it goes on from the pitch that is being flown, not from the trim
+        self.start_subtest("taking over")
+        height = self.get_altitude(relative=True)
+        self.set_parameter("ENRG_ENABLE", 1)
+        self.wait_altitude(height-3, height+3, relative=True, minimum_duration=30, timeout=31)
+        self.set_parameter("SIM_WIND_TURB", 1)
+        self.delay_sim_time(30)
+
+        # the same rough air for both: the new one must work the throttle less
+        # and hold height as well. Changing over in flight must upset neither
+        results = {}
+        for enable in (1, 0):
+            self.start_subtest("rough air, ENRG_ENABLE=%u" % enable)
+            height = self.get_altitude(relative=True)
+            self.set_parameter("ENRG_ENABLE", enable)
+            self.wait_altitude(height-8, height+8, relative=True, minimum_duration=20, timeout=25)
+            results[enable] = self._throttle_and_height_wander(60)
+            self.progress("ENRG_ENABLE=%u: throttle %.2f %%, height %.2f m" % (enable, results[enable][0], results[enable][1]))
+        if results[1][0] > 0.6 * results[0][0]:
+            raise NotAchievedException("throttle no steadier than with TECS (%.2f vs %.2f)" % (results[1][0], results[0][0]))
+        if results[1][1] > results[0][1] + 0.5:
+            raise NotAchievedException("height held worse than with TECS (%.2f vs %.2f)" % (results[1][1], results[0][1]))
+
+        self.start_subtest("climb and descent")
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "SIM_WIND_TURB": 0,
+        })
+        self.delay_sim_time(20)
+        level = self.get_altitude(relative=True)
+        for target in (level + 80, level):
+            self.run_cmd(
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_ALTITUDE,
+                p1=target,
+                p2=mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
+            )
+            going_up = target > level
+            airspeed_min = self.get_parameter("AIRSPEED_MIN")
+            furthest = 0
+            tstart = self.get_sim_time()
+            while self.get_sim_time_cached() - tstart < 60:
+                m = self.assert_receive_message('VFR_HUD', timeout=5)
+                if m.airspeed < airspeed_min:
+                    raise NotAchievedException("airspeed %.1f below its minimum" % m.airspeed)
+                past = self.get_altitude(relative=True) - target
+                furthest = max(furthest, past if going_up else -past)
+            self.progress("to %.0f m: went %.1f m past it" % (target, furthest))
+            if furthest > 4:
+                raise NotAchievedException("went %.1f m past %.0f m" % (furthest, target))
+            self.wait_altitude(target-3, target+3, relative=True, minimum_duration=5, timeout=10)
+
+        # a healthy sensor must stay believed when the speed changes, though
+        # this wing takes much less angle than the controller reckons with
+        self.start_subtest("change of speed")
+        # a wide circle, as steep turns are flown faster
+        self.set_parameter("WP_LOITER_RAD", 400)
+        self.change_mode('GUIDED')
+        cruise = self.get_parameter("AIRSPEED_CRUISE")
+        for speed in (cruise + 6, cruise):
+            self.run_cmd(mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, p1=0, p2=speed, p3=-1)
+            self.wait_airspeed(speed-2, speed+2, minimum_duration=20, timeout=60)
+        # and when the parameter changes, which the wing is reckoned with too
+        self.run_cmd(mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED, p1=0, p2=-2, p3=-1)
+        for speed in (cruise - 7, cruise):
+            self.set_parameter("AIRSPEED_CRUISE", speed)
+            self.wait_airspeed(speed-2, speed+2, minimum_duration=20, timeout=60)
+        # this one is only where it began to learn
+        self.set_parameter("TRIM_THROTTLE", 70)
+        self.wait_airspeed(cruise-1.5, cruise+1.5, minimum_duration=30, timeout=31)
+
+        # a blocked sensor must not make it dive after speed that it has
+        self.start_subtest("airspeed stuck at a low value")
+        height = self.get_altitude(relative=True)
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.set_parameter("SIM_ARSPD_FAIL", 13)
+        self.wait_statustext("airspeed reads too low, not used", timeout=20, check_context=True)
+        self.wait_altitude(height-30, height+30, relative=True, minimum_duration=40, timeout=45)
+        self.set_parameter("SIM_ARSPD_FAIL", 0)
+        self.wait_statustext("airspeed used again", timeout=40, check_context=True)
+        self.context_pop()
+        self.wait_airspeed(cruise-2, cruise+2, minimum_duration=20, timeout=60)
+
+        # nor may one that reads too much make it slow down until it stalls
+        self.start_subtest("airspeed stuck at a high value")
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        # goes on using the sensor when the EKF rejects it, as without GPS
+        self.set_parameter("AHRS_OPTIONS", 4)
+        self.set_parameter("SIM_ARSPD_FAIL", 35)
+        self.wait_statustext("airspeed reads too high, not used", timeout=60, check_context=True)
+        self.wait_altitude(height-30, height+30, relative=True, minimum_duration=40, timeout=45)
+        self.set_parameter("SIM_ARSPD_FAIL", 0)
+        self.wait_statustext("airspeed used again", timeout=40, check_context=True)
+        self.context_pop()
+        self.wait_airspeed(cruise-2, cruise+2, minimum_duration=20, timeout=60)
+
+        # what the pilot leaves behind must not be carried on
+        self.start_subtest("taking over from a dive")
+        self.set_parameter("PTCH_LIM_MIN_DEG", -30)  # less PTCH_TRIM_DEG
+        lost = {}
+        for enable in (1, 0):
+            self.set_parameter("ENRG_ENABLE", enable)
+            self.change_mode('FBWA')
+            self.set_rc(2, 2000)
+            self.wait_climbrate(-30, -7, timeout=20)
+            start = self.get_altitude(relative=True)
+            # only then let go of the stick, or FBWA ends the dive first
+            self.change_mode('GUIDED')
+            self.set_rc(2, 1500)
+            lost[enable] = 0
+            tstart = self.get_sim_time()
+            while self.get_sim_time_cached() - tstart < 25:
+                lost[enable] = max(lost[enable], start - self.get_altitude(relative=True))
+            self.progress("ENRG_ENABLE=%u: lost %.1f m" % (enable, lost[enable]))
+            # it's still going down fast when GUIDED takes the height to hold
+            self.wait_altitude(start-15, start+5, relative=True, minimum_duration=5, timeout=30)
+        if lost[1] > lost[0] + 10:
+            raise NotAchievedException("lost more height than TECS (%.1f vs %.1f)" % (lost[1], lost[0]))
+
+        self.assert_current_onboard_log_contains_message("ENRG")
+        self.fly_home_land_and_disarm()
+
+    def EnergyControllerNoGPS(self):
+        '''energy controller with neither GPS nor airspeed'''
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "AHRS_OPTIONS": 1,  # no fallback to DCM
+            "SIM_WIND_SPD": 5,
+            "SIM_WIND_TURB": 1,
+        })
+        self.takeoff(alt=250)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        # with all of its thrust it would outclimb what goes wrong below
+        self.set_parameters({
+            "SIM_ENGINE_FAIL": 1 << 2,
+            "SIM_ENGINE_MUL": 0.5,
+        })
+        self.change_mode('LOITER')
+        # it learns what angle the wing takes
+        self.delay_sim_time(80)
+
+        # nothing is left that tells the EKF acceleration from pitch, so that
+        # goes wrong by several degrees. A speed reckoned from it must not send
+        # the aircraft into a dive
+        self.change_mode('FBWB')
+        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.delay_sim_time(30)
+        height = self.get_altitude(altitude_source="SIM_STATE.alt")
+        self.set_parameter("SIM_ARSPD_FAIL", 1)
+        self.set_parameters({
+            "SIM_ACC1_BIAS_X": 1.4,
+            "SIM_ACC2_BIAS_X": 1.4,
+        })
+        lowest = 0
+        highest = 0
+        tstart = self.get_sim_time()
+        while self.get_sim_time_cached() - tstart < 180:
+            change = self.get_altitude(altitude_source="SIM_STATE.alt") - height
+            lowest = min(lowest, change)
+            highest = max(highest, change)
+            if lowest < -100:
+                break
+        self.progress("height %.1f to %+.1f m" % (lowest, highest))
+        if lowest < -40 or highest > 40:
+            raise NotAchievedException("height not held (%.1f to %+.1f m)" % (lowest, highest))
+
+        # it's kilometres from home by now
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def EnergyControllerDCM(self):
+        '''energy controller with DCM and no GPS, so with no measured climb rate'''
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "FBWB_CLIMB_RATE": 5,
+        })
+        self.takeoff(alt=250)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('LOITER')
+        # it learns what angle the wing takes, and what throttle
+        self.delay_sim_time(80)
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.delay_sim_time(5)
+        self.set_message_rate_hz('SIM_STATE', 10)
+
+        def check(duration, lowest_allowed, highest_allowed, during=None, slowest_allowed=0):
+            start = None
+            lowest = 0
+            highest = 0
+            slowest = 100
+            tstart = self.get_sim_time()
+            while True:
+                m = self.assert_receive_message('SIM_STATE')
+                t = self.get_sim_time_cached() - tstart
+                if t > duration:
+                    break
+                if during is not None:
+                    during(t)
+                if start is None:
+                    start = m.alt
+                lowest = min(lowest, m.alt - start)
+                highest = max(highest, m.alt - start)
+                # there is no wind
+                slowest = min(slowest, math.sqrt(m.vn**2 + m.ve**2 + m.vd**2))
+            self.progress("height %.1f to %+.1f m, speed %.1f m/s or more" % (lowest, highest, slowest))
+            if lowest < lowest_allowed or highest > highest_allowed:
+                raise NotAchievedException("height not held (%.1f to %+.1f m)" % (lowest, highest))
+            if slowest < slowest_allowed:
+                raise NotAchievedException("too slow (%.1f m/s)" % slowest)
+
+        self.start_subtest("the navigation filter is lost")
+        self.set_parameter("AHRS_EKF_TYPE", 0)
+        check(20, -8, 8)
+
+        # which must not look like a fall, and so like a stalled wing
+        self.start_subtest("the pressure jumps")
+        self.glitch = 0
+
+        def jump(t):
+            glitch = -12 if t < 20 and int(t) % 2 == 0 else 0
+            if glitch != self.glitch:
+                self.set_parameter("SIM_BARO_GLITCH", glitch)
+                self.glitch = glitch
+        check(40, -8, 20, during=jump)
+
+        # it has to find the climb rate first, and TECS has the height of before
+        self.start_subtest("taking over")
+        self.set_parameter("AHRS_EKF_TYPE", 3)
+        self.set_rc(2, 1000)
+        self.delay_sim_time(20)
+        self.set_rc(2, 1500)
+        self.delay_sim_time(10)
+        self.change_mode('FBWA')
+        self.set_parameter("AHRS_EKF_TYPE", 0)
+        self.delay_sim_time(5)
+        self.change_mode('FBWB')
+        check(30, -8, 8)
+
+        # nothing shows the speed after that, so what was learned with the other
+        # value must not count for the one that was right
+        self.start_subtest("TRIM_THROTTLE changed, and back without airspeed")
+        trim = self.get_parameter("TRIM_THROTTLE")
+        self.set_parameter("TRIM_THROTTLE", trim + 30)
+        self.delay_sim_time(20)
+        self.set_parameter("SIM_ARSPD_FAIL", 1)
+        self.delay_sim_time(3)
+        self.set_parameter("TRIM_THROTTLE", trim)
+        slowest_allowed = self.get_parameter("AIRSPEED_CRUISE") - 2
+        check(60, -20, 20, slowest_allowed=slowest_allowed)
+
+        # what was learned must not be lost either
+        self.start_subtest("TRIM_THROTTLE too low, and raised without airspeed")
+        self.set_parameters({
+            "SIM_ARSPD_FAIL": 0,
+            "SIM_GPS1_ENABLE": 1,
+            "AHRS_EKF_TYPE": 3,
+        })
+        self.wait_statustext("Energy: airspeed used again", timeout=180)
+        self.delay_sim_time(10)
+        too_low = trim - 25
+        self.set_parameter("TRIM_THROTTLE", too_low)
+        self.delay_sim_time(20)
+        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.delay_sim_time(5)
+        self.set_parameters({
+            "AHRS_EKF_TYPE": 0,
+            "SIM_ARSPD_FAIL": 1,
+        })
+        self.delay_sim_time(3)
+        self.set_parameter("TRIM_THROTTLE", too_low + 5)
+        check(60, -20, 20, slowest_allowed=slowest_allowed)
+
+        self.start_subtest("TRIM_THROTTLE raised further, and set back")
+        self.set_parameter("TRIM_THROTTLE", trim)
+        self.delay_sim_time(10)
+        self.set_parameter("TRIM_THROTTLE", too_low)
+        check(60, -20, 20, slowest_allowed=slowest_allowed)
+
+        # it's kilometres from home by now
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def EnergyControllerStall(self):
+        '''energy controller keeps the wing from stalling, and ends a stall'''
+        # the usual plane has so much wing that it can't be stalled
+        self.customise_SITL_commandline(
+            [],
+            model=self.default_frame() + ":@ROMFS/models/small_wing.json",
+            defaults_filepath=self.defaults_filepath(),
+            wipe=True)
+        stall_speed = 15
+        stall_angle = 17
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "ENRG_THR_CLMB": 11,
+            "AIRSPEED_STALL": stall_speed,
+            "AIRSPEED_MIN": stall_speed + 2,
+            "TECS_PITCH_MIN": -10,
+            "PTCH_TRIM_DEG": 3,
+            "PTCH2SRV_TCONST": 0.8,
+            "PTCH_RATE_FF": 0.3,
+            "PTCH_RATE_I": 0.2,
+            "WP_LOITER_RAD": 400,
+            "AHRS_OPTIONS": 1,  # no fallback to DCM
+        })
+        # the takeoff pulls the stick all the way back
+        self.set_parameter("PTCH_LIM_MAX_DEG", 12)
+        self.takeoff(alt=400, timeout=120)
+        self.set_parameter("PTCH_LIM_MAX_DEG", 25)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        weak_engine = 0.35
+        self.set_parameters({
+            "SIM_ENGINE_FAIL": 1 << 2,
+            "SIM_ENGINE_MUL": weak_engine,
+        })
+        self.change_mode('LOITER')
+        # it learns what angle the wing takes
+        self.delay_sim_time(90)
+        self.set_message_rate_hz('SIM_STATE', 10)
+
+        def is_stalled(m):
+            # there is no wind, so the way through the air is that over the ground
+            path = math.atan2(-m.vd, math.hypot(m.vn, m.ve))
+            return math.degrees(m.pitch - path) > stall_angle
+
+        def stalled_time(duration):
+            '''how long the wing is stalled within duration seconds'''
+            stalled = 0
+            tstart = self.get_sim_time()
+            last = tstart
+            while last - tstart < duration:
+                m = self.assert_receive_message('SIM_STATE')
+                now = self.get_sim_time_cached()
+                if is_stalled(m):
+                    stalled += now - last
+                last = now
+            return stalled
+
+        def check(name, stalled):
+            self.progress("%s: stalled for %.1f s" % (name, stalled))
+            if stalled > 8:
+                raise NotAchievedException("%s: stalled for %.1f s" % (name, stalled))
+
+        # it must not hold height until the wing lets go
+        self.start_subtest("no power, and the airspeed sensor is stuck")
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        self.set_parameters({
+            "SIM_ARSPD_FAIL": 22,
+            "SIM_ENGINE_MUL": 0.05,
+        })
+        check("no power", stalled_time(30))
+        self.set_parameters({
+            "SIM_ARSPD_FAIL": 0,
+            "SIM_ENGINE_MUL": weak_engine,
+        })
+        self.change_mode('LOITER')
+        self.delay_sim_time(60)
+
+        # a wing that stalls earlier than the parameter says
+        self.set_parameters({
+            "AIRSPEED_STALL": stall_speed - 3,
+            "AIRSPEED_MIN": stall_speed - 3,
+        })
+        for name, params in (
+                ("GPS", {}),
+                ("no GPS", {"SIM_GPS1_ENABLE": 0}),
+                ("no GPS and DCM", {"AHRS_EKF_TYPE": 0}),
+        ):
+            self.start_subtest("stalled by the pilot, %s" % name)
+            self.change_mode('FBWB')
+            self.delay_sim_time(20)
+            self.set_parameters(params)
+            self.change_mode('FBWA')
+            self.set_rc_from_map({2: 1000, 3: 1000})
+            self.wait_climbrate(-30, -6, timeout=40)
+            self.delay_sim_time(2)
+            # a dive sinks as fast
+            if not is_stalled(self.assert_receive_message('SIM_STATE')):
+                raise NotAchievedException("the pilot didn't stall the wing")
+            self.change_mode('FBWB')
+            self.set_rc_from_map({2: 1500, 3: 1500})
+            check(name, stalled_time(30))
+
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def EnergyControllerTerrain(self):
+        '''energy controller climbs before the ground does'''
+        # to the west-north-west the ground rises by 120 m within 500 m, 3 km out
+        home = self.sitl_start_location()
+        self.customise_SITL_commandline(["--home", "%f,%f,%f,290" % (home.lat, home.lng, home.alt)])
+        self.install_terrain_handlers_context()
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "TERRAIN_FOLLOW": 1,
+            "TECS_CLMB_MAX": 4,
+        })
+        self.takeoff(alt=100)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('CRUISE')
+        self.wait_distance_to_home(700, 1000, timeout=60)
+        first = self.assert_receive_message('TERRAIN_REPORT')
+        start = first.current_height
+        rise = 0
+        lowest = 1000
+        highest = 0
+        while True:
+            m = self.assert_receive_message('TERRAIN_REPORT', timeout=5)
+            if m.spacing == 0:
+                raise NotAchievedException("no terrain data")
+            rise = max(rise, m.terrain_height - first.terrain_height)
+            above = m.current_height - start
+            lowest = min(lowest, above)
+            highest = max(highest, above)
+            if self.distance_to_home(use_cached_home=True) > 5500:
+                break
+        self.progress("ground rises by %.0f m, height above it asked for %.0f m, lowest %.1f m, highest %.1f m" %
+                      (rise, start, lowest, highest))
+        if rise < 100:
+            raise NotAchievedException("the ground only rises by %.0f m" % rise)
+        if lowest < -20 or highest > 60:
+            raise NotAchievedException("hill flown badly (%.1f to %+.1f m)" % (lowest, highest))
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
+    def EnergyControllerRTLClimb(self):
+        '''energy controller climbs before it flies home, also when terrain following'''
+        self.install_terrain_handlers_context()
+        climb = 40
+        self.set_parameters({
+            "ENRG_ENABLE": 1,
+            "TERRAIN_FOLLOW": 1,
+            "RTL_CLIMB_MIN": climb,
+        })
+        self.takeoff(alt=100)
+        self.set_rc_from_map({1: 1500, 2: 1500, 3: 1500})
+        self.change_mode('CRUISE')
+        self.wait_distance_to_home(1500, 2500, timeout=120)
+        start = self.get_altitude(relative=True)
+        self.change_mode('RTL')
+        # the ground is nearly flat here: without the climb it stays level until it is home
+        self.wait_altitude(start + climb - 10, start + climb + 30, relative=True, timeout=30)
+        self.assert_current_onboard_log_contains_message("ENRG")
+        self.fly_home_land_and_disarm()
+
     def DeepStall(self):
         '''Test DeepStall Landing'''
         # self.fly_deepstall_absolute()
@@ -8337,6 +8825,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.DeepStall,
             self.AcceleratedStallProtection,
             self.StallGustMargin,
+            self.EnergyController,
+            self.EnergyControllerDCM,
+            self.EnergyControllerNoGPS,
+            self.EnergyControllerRTLClimb,
+            self.EnergyControllerStall,
+            self.EnergyControllerTerrain,
             self.WatchdogHome,
             self.LargeMissions,
             self.Soaring,

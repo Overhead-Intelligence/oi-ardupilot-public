@@ -62,6 +62,7 @@
 
 #include <AP_Vehicle/AP_Vehicle.h>
 #include <AP_TECS/AP_TECS.h>
+#include <AP_EnergyControl/AP_EnergyControl.h>
 #include <AP_NavEKF2/AP_NavEKF2.h>
 #include <AP_NavEKF3/AP_NavEKF3.h>
 #include <AP_Mission/AP_Mission.h>     // Mission command library
@@ -243,6 +244,32 @@ private:
     float get_landing_height(bool &using_rangefinder);
 
     AP_TECS TECS_controller{ahrs, aparm, landing, MASK_LOG_TECS};
+#if AP_ENERGYCONTROL_ENABLED
+    AP_EnergyControl energy_controller{ahrs, aparm, TECS_controller, MASK_LOG_TECS};
+    struct {
+        bool active;                // it is flying, in place of TECS
+        uint32_t updated_ms;
+        uint32_t tecs_ran_ms;       // TECS last updated its outputs
+        uint32_t tecs_cruise_ms;    // TECS has flown cruise since then, 0 if it isn't
+
+        // the height path over terrain
+        AP_HeightPath path;
+        float wanted[AP_HeightPath::max_points];    // m above home
+        float spacing;              // m between points
+        float distance;             // m from the first point to the aircraft
+        float speed;                // ground speed the path is planned with, m/s
+        float climb_needed;         // climb rate that clears the ground ahead, m/s
+        uint32_t full_climb_ms;     // last time that was more than TECS_CLMB_MAX
+        uint32_t planned_ms;        // 0 for no plan
+    } energy_control;
+    struct EnergyTrack {
+        Vector2f leg, next_leg;     // directions, north and east
+        Vector2f to_line;           // from the aircraft to the line of this leg, m
+        float leg_left;             // m to the next waypoint
+        float next_length;          // m, 0 if there is no next leg
+        float height[3];            // above terrain: now, at the next waypoint and at the one after, m
+    };
+#endif
     AP_L1_Control L1_controller{ahrs, &TECS_controller};
 
     // Attitude to servo controllers
@@ -1115,6 +1142,14 @@ private:
                              uint32_t &log_bit) override;
     void ahrs_update();
     void update_speed_height(void);
+#if AP_ENERGYCONTROL_ENABLED
+    // energy_control.cpp
+    bool energy_control_allowed();
+    void energy_control_update();
+    void energy_control_offset_altitude(float alt_offset);
+    bool energy_control_get_track(EnergyTrack &track);
+    void energy_control_plan();
+#endif
     void update_GPS_50Hz(void);
     void update_GPS_10Hz(void);
     void update_compass(void);

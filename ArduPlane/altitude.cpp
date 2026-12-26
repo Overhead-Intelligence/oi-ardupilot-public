@@ -38,6 +38,9 @@ void Plane::check_home_alt_change(void)
 
         // reset TECS to force the field elevation estimate to reset
         TECS_controller.offset_altitude(alt_change_cm * 0.01f);
+#if AP_ENERGYCONTROL_ENABLED
+        energy_control_offset_altitude(alt_change_cm * 0.01f);
+#endif
     }
     auto_state.last_home_alt_cm = home_alt_cm;
 }

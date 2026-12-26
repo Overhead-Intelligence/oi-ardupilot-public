@@ -3132,6 +3132,7 @@ class TestSuite(abc.ABC):
                 "TEC2",  # only Plane has TECS
                 "TEC3",  # only Plane has TECS
                 "TEC4",  # only Plane has TECS
+                "ENRG",  # only Plane has the energy controller
                 "SOAR",  # only Planes can truly soar
                 "SORC",  # soaring is pure magic
                 "QBRK",  # quadplane

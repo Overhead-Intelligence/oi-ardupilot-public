@@ -371,6 +371,10 @@ public:
         k_param_mode_autoland,
         k_param__gcs,
 
+        // OI additions, clear of the numbers upstream will use next. Script
+        // tables start at 300
+        k_param_energy_controller = 290,
+
     };
 
     AP_Int16 format_version;

@@ -871,6 +871,12 @@ const AP_Param::Info Plane::var_info[] = {
     // @Path: ../libraries/AP_TECS/AP_TECS.cpp
     GOBJECT(TECS_controller,         "TECS_",   AP_TECS),
 
+#if AP_ENERGYCONTROL_ENABLED
+    // @Group: ENRG_
+    // @Path: ../libraries/AP_EnergyControl/AP_EnergyControl.cpp
+    GOBJECT(energy_controller,       "ENRG_",   AP_EnergyControl),
+#endif
+
 #if HAL_MOUNT_ENABLED
     // @Group: MNT
     // @Path: ../libraries/AP_Mount/AP_Mount.cpp
