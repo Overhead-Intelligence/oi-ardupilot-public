@@ -1611,7 +1611,9 @@ void AP_TECS::offset_altitude(const float alt_offset)
     _hgt_dem_lpf            -= alt_offset;
     _hgt_dem_rate_ltd       -= alt_offset;
     _hgt_dem_prev           -= alt_offset;
-    _height_filter.height   -= alt_offset;
+
+    // _height_filter.height is barometer altitude, which doesn't move with
+    // home.
 
     // The following variables are updated anew in every call of
     // `update_pitch_throttle()`. There's no need to update those.

@@ -5669,6 +5669,12 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.wait_statustext("DCM Active", check_context=True)
         self.delay_sim_time(20)
 
+        self.progress("Moving home; barometer altitude doesn't move with it")
+        home = self.home_position_as_mav_location()
+        home.alt += 30
+        self.set_home(home)
+        self.delay_sim_time(20)
+
         self.progress("Climbing for a while without TECS running")
         self.change_mode('FBWA')
         self.set_rc_from_map({
