@@ -5647,6 +5647,94 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.change_mode('AUTOLAND')
         self.wait_disarmed(timeout=180)
 
+    def TECSClimbRateNoVelocity(self):
+        '''check TECS's climb rate when the velocity estimate goes away in flight'''
+        self.takeoff(150, timeout=60)
+        self.change_mode('FBWB')
+        self.wait_level_flight()
+        self.delay_sim_time(10, reason='settle in level flight')
+
+        self.context_push()
+        self.context_collect('STATUSTEXT')
+        self.progress("Climbing, so that the height at which TECS started is an old one")
+        self.set_rc_from_map({2: 1200})
+        self.wait_altitude(185, 250, relative=True, timeout=60)
+        self.set_rc_from_map({2: 1500})
+        self.delay_sim_time(5, reason='level off')
+        self.progress("Losing GPS; the EKF still gives a velocity")
+        self.set_parameter("SIM_GPS1_ENABLE", 0)
+        self.delay_sim_time(10)
+        self.progress("Losing the EKF; TECS has to work out its own climb rate")
+        self.set_parameter("AHRS_EKF_TYPE", 0)
+        self.wait_statustext("DCM Active", check_context=True)
+        self.delay_sim_time(20)
+
+        self.progress("Moving home; barometer altitude doesn't move with it")
+        home = self.home_position_as_mav_location()
+        home.alt += 30
+        self.set_home(home)
+        self.delay_sim_time(20)
+
+        self.progress("Climbing for a while without TECS running")
+        self.change_mode('FBWA')
+        self.set_rc_from_map({
+            2: 1200,
+            3: 1900,
+        })
+        self.delay_sim_time(10)
+        self.set_rc_from_map({
+            2: 1500,
+            3: 1500,
+        })
+        self.change_mode('FBWB')
+        self.delay_sim_time(20)
+        log_filepath = self.current_onboard_log_filepath()
+        self.context_pop()
+
+        # compare what TECS believed with what the simulator did
+        # After a pause TECS starts from a climb rate of 0, so it may be
+        # wrong by as much as the aircraft climbs at that moment.
+        max_err_allowed = [5.0, 15.0]  # m/s
+        max_err = [0.0, 0.0]  # after losing the EKF, after the pause of TECS
+        count = [0, 0]
+        dcm_active = False
+        true_climb_rate = None
+        last_us = None
+        phase = 0
+        dfreader = self.dfreader_for_path(log_filepath)
+        while True:
+            m = dfreader.recv_match(type=['MSG', 'SIM2', 'TECS'])
+            if m is None:
+                break
+            m_type = m.get_type()
+            if m_type == 'MSG':
+                # the autopilot's own message; the texts this test sends
+                # are in the log too, but later
+                if m.Message == "AHRS: DCM active":
+                    dcm_active = True
+                elif m.Message == "AHRS: EKF3 active":
+                    dcm_active = False
+            elif m_type == 'SIM2':
+                true_climb_rate = -m.VD
+            elif dcm_active and true_climb_rate is not None:
+                if last_us is not None and m.TimeUS - last_us > 5e6:
+                    phase = 1
+                last_us = m.TimeUS
+                count[phase] += 1
+                max_err[phase] = max(max_err[phase], abs(m.dh - true_climb_rate))
+        self.progress("Climb rate wrong by at most %.1f m/s after losing the EKF (%u samples), "
+                      "%.1f m/s after a pause of TECS (%u samples)" %
+                      (max_err[0], count[0], max_err[1], count[1]))
+        if min(count) < 100:
+            raise NotAchievedException("Not enough TECS samples: %s" % str(count))
+        for err, allowed in zip(max_err, max_err_allowed):
+            if err > allowed:
+                raise NotAchievedException("TECS climb rate wrong by %.1f m/s (want <=%.1f)" %
+                                           (err, allowed))
+
+        self.disarm_vehicle(force=True)
+        self.reboot_sitl()
+
     def EFITest(self, efi_type, name, sim_name, check_fuel_flow=True):
         '''method to be called by EFI tests'''
         self.start_subtest("EFI Test for (%s)" % name)
@@ -8386,6 +8474,7 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
             self.TakeoffBadLevelOff,
             self.TakeoffLevelOffWind,
             self.ForcedDCM,
+            self.TECSClimbRateNoVelocity,
             self.DCMFallback,
             self.MAVFTP,
             self.AUTOTUNE,
