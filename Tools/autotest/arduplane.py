@@ -5656,6 +5656,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
 
         self.context_push()
         self.context_collect('STATUSTEXT')
+        self.progress("Climbing, so that the height at which TECS started is an old one")
+        self.set_rc_from_map({2: 1200})
+        self.wait_altitude(185, 250, relative=True, timeout=60)
+        self.set_rc_from_map({2: 1500})
+        self.delay_sim_time(5, reason='level off')
         self.progress("Losing GPS; the EKF still gives a velocity")
         self.set_parameter("SIM_GPS1_ENABLE", 0)
         self.delay_sim_time(10)
@@ -5681,7 +5686,9 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
         self.context_pop()
 
         # compare what TECS believed with what the simulator did
-        max_err_allowed = 5.0  # m/s
+        # After a pause TECS starts from a climb rate of 0, so it may be
+        # wrong by as much as the aircraft climbs at that moment.
+        max_err_allowed = [5.0, 15.0]  # m/s
         max_err = [0.0, 0.0]  # after losing the EKF, after the pause of TECS
         count = [0, 0]
         dcm_active = False
@@ -5695,9 +5702,11 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                 break
             m_type = m.get_type()
             if m_type == 'MSG':
-                if "DCM Active" in m.Message:
+                # the autopilot's own message; the texts this test sends
+                # are in the log too, but later
+                if m.Message == "AHRS: DCM active":
                     dcm_active = True
-                elif "EKF3 Active" in m.Message:
+                elif m.Message == "AHRS: EKF3 active":
                     dcm_active = False
             elif m_type == 'SIM2':
                 true_climb_rate = -m.VD
@@ -5712,9 +5721,10 @@ class AutoTestPlane(vehicle_test_suite.TestSuite):
                       (max_err[0], count[0], max_err[1], count[1]))
         if min(count) < 100:
             raise NotAchievedException("Not enough TECS samples: %s" % str(count))
-        if max(max_err) > max_err_allowed:
-            raise NotAchievedException("TECS climb rate wrong by %.1f m/s (want <=%.1f)" %
-                                       (max(max_err), max_err_allowed))
+        for err, allowed in zip(max_err, max_err_allowed):
+            if err > allowed:
+                raise NotAchievedException("TECS climb rate wrong by %.1f m/s (want <=%.1f)" %
+                                           (err, allowed))
 
         self.disarm_vehicle(force=True)
         self.reboot_sitl()
